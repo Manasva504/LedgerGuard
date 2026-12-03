@@ -1,0 +1,6 @@
+# Store text files with LF line endings and keep LF in the working copy on every OS,
+# overriding core.autocrlf, so Windows and Linux (CI) see identical files.
+* text=auto eol=lf
+# Windows batch scripts such as mvnw.cmd need CRLF to run reliably in cmd.exe.
+*.cmd text eol=crlf
+*.bat text eol=crlf
