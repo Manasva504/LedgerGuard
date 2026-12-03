@@ -1,0 +1,23 @@
+# Build output
+target/
+.mvn/wrapper/maven-wrapper.jar
+
+# IDEs
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+
+# Operating systems
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Logs and local environment files
+*.log
+.env

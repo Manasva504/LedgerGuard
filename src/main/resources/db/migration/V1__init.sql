@@ -1,0 +1,3 @@
+-- V1: intentionally empty.
+-- It proves that Flyway runs against PostgreSQL at startup and records its history.
+-- The ledger tables (accounts, journal_entries, postings) arrive in M1 as V2.

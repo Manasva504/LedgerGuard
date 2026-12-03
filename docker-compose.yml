@@ -1,0 +1,23 @@
+# Local development database for LedgerGuard.
+# The tests do not use it: they start their own PostgreSQL with Testcontainers.
+name: ledgerguard
+
+services:
+  postgres:
+    image: postgres:18.7-alpine            # keep in sync with TestcontainersConfiguration
+    environment:
+      POSTGRES_DB: ledgerguard
+      POSTGRES_USER: ledgerguard
+      POSTGRES_PASSWORD: ledgerguard       # local development only
+    ports:
+      - "127.0.0.1:5432:5432"              # reachable from this machine only, not the local network
+    volumes:
+      - pgdata:/var/lib/postgresql         # PostgreSQL 18+ image layout (not /var/lib/postgresql/data)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledgerguard -d ledgerguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
