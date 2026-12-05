@@ -56,14 +56,36 @@ public class ReconciliationService {
                 .query(Long.class)
                 .list();
 
+        // Payments (V3): each has an idempotency record, and each POSTED one moved exactly its amount.
+        List<PaymentProblem> paymentProblems = jdbc.sql("""
+                        SELECT p.id, :missingKey AS problem
+                          FROM payments p
+                         WHERE NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.payment_id = p.id)
+                        UNION ALL
+                        SELECT p.id, :entryMismatch
+                          FROM payments p
+                          LEFT JOIN postings po ON po.journal_entry_id = p.journal_entry_id
+                         WHERE p.status = 'POSTED'
+                         GROUP BY p.id
+                        HAVING COUNT(po.id) <> 2
+                            OR COUNT(*) FILTER (WHERE (po.account_id = p.from_account_id AND po.amount_paise = -p.amount_paise)
+                                                   OR (po.account_id = p.to_account_id AND po.amount_paise = p.amount_paise)) <> 2
+                         ORDER BY 1, 2
+                        """)
+                .param("missingKey", PaymentProblem.MISSING_IDEMPOTENCY_KEY)
+                .param("entryMismatch", PaymentProblem.JOURNAL_ENTRY_MISMATCH)
+                .query((rs, rowNum) -> new PaymentProblem(rs.getLong("id"), rs.getString("problem")))
+                .list();
+
         long accountsChecked = jdbc.sql("SELECT COUNT(*) FROM accounts").query(Long.class).single();
         long journalEntriesChecked = jdbc.sql("SELECT COUNT(*) FROM journal_entries").query(Long.class).single();
+        long paymentsChecked = jdbc.sql("SELECT COUNT(*) FROM payments").query(Long.class).single();
         long totalBalancePaise = jdbc.sql("SELECT COALESCE(SUM(balance_paise), 0) FROM accounts")
                 .query(BigDecimal.class)
                 .single()
                 .longValueExact();
 
-        return ReconciliationReport.of(Instant.now(), accountsChecked, journalEntriesChecked, totalBalancePaise,
-                balanceMismatches, unbalancedEntries, negativeCustomerAccounts);
+        return ReconciliationReport.of(Instant.now(), accountsChecked, journalEntriesChecked, paymentsChecked,
+                totalBalancePaise, balanceMismatches, unbalancedEntries, negativeCustomerAccounts, paymentProblems);
     }
 }

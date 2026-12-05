@@ -11,8 +11,10 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -29,6 +31,13 @@ public class LedgerService {
 
     /** The SYSTEM account that money enters the ledger from. Seeded by V2__ledger_core.sql. */
     public static final String FUNDING_ACCOUNT_NAME = "FUNDING";
+
+    /**
+     * The largest amount one funding, transfer or payment may move: 1 000 crore rupees (10^12 paise).
+     * It keeps the FUNDING account's balance, which only ever decreases, millions of operations away
+     * from overflowing BIGINT.
+     */
+    public static final long MAX_AMOUNT_PAISE = 1_000_000_000_000L;
 
     private static final String ACCOUNT_COLUMNS = "id, name, type, currency, balance_paise, created_at";
 
@@ -83,7 +92,8 @@ public class LedgerService {
         requirePositive(amountPaise);
         long fundingId = fundingAccountId();
         if (customerAccountId == fundingId) {
-            throw new LedgerRefusedException(NOT_A_CUSTOMER_ACCOUNT, "cannot fund the FUNDING account itself");
+            throw new LedgerRefusedException(NOT_A_CUSTOMER_ACCOUNT, customerAccountId,
+                    "cannot fund the FUNDING account itself");
         }
 
         Map<Long, LockedAccount> locked = lockInAscendingIdOrder(fundingId, customerAccountId);
@@ -99,27 +109,74 @@ public class LedgerService {
      */
     @Transactional
     public TransferResult transfer(long fromAccountId, long toAccountId, long amountPaise) {
-        requirePositive(amountPaise);
-        if (fromAccountId == toAccountId) {
-            throw new LedgerRefusedException(SAME_ACCOUNT, "cannot transfer from account " + fromAccountId + " to itself");
+        Assessment assessment = assess(fromAccountId, toAccountId, amountPaise);
+        if (assessment.refusal() != null) {
+            throw assessment.refusal();
         }
+        return post("TRANSFER", assessment.from(), assessment.to(), amountPaise);
+    }
 
-        Map<Long, LockedAccount> locked = lockInAscendingIdOrder(fromAccountId, toAccountId);
-        LockedAccount from = requireCustomer(locked.get(fromAccountId));
-        LockedAccount to = requireCustomer(locked.get(toAccountId));
-
-        // The row is locked, so this balance cannot change before we commit.
-        if (from.balancePaise() < amountPaise) {
-            throw new LedgerRefusedException(INSUFFICIENT_FUNDS,
-                    "account " + from.id() + " holds " + from.balancePaise() + " paise, needs " + amountPaise);
-        }
-
-        return post("TRANSFER", from, to, amountPaise);
+    /**
+     * Locks both accounts, in the same order as {@link #transfer}, and reports whether that transfer
+     * would be refused, without throwing and without writing anything. Empty means it would succeed.
+     *
+     * <p>It must run inside a transaction that the caller owns (MANDATORY): the locks it takes are what
+     * keep the answer true until that transaction commits, so a {@code transfer} with the same arguments
+     * later in the same transaction cannot be refused. Returning instead of throwing matters here: an
+     * exception leaving a method that joined the caller's transaction would mark the whole transaction
+     * rollback-only, and the caller could no longer commit a decision such as a declined payment.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<LedgerRefusedException> checkTransfer(long fromAccountId, long toAccountId, long amountPaise) {
+        return Optional.ofNullable(assess(fromAccountId, toAccountId, amountPaise).refusal());
     }
 
     // --- internals ----------------------------------------------------------------------------
 
     private record LockedAccount(long id, AccountType type, long balancePaise) {
+    }
+
+    /** Either a refusal, or both locked accounts. */
+    private record Assessment(LedgerRefusedException refusal, LockedAccount from, LockedAccount to) {
+
+        static Assessment refused(LedgerRefusedException refusal) {
+            return new Assessment(refusal, null, null);
+        }
+    }
+
+    /** The checks of {@link #transfer}, in order. Locks both accounts unless the request is refused before that. */
+    private Assessment assess(long fromAccountId, long toAccountId, long amountPaise) {
+        LedgerRefusedException invalidAmount = checkAmount(amountPaise);
+        if (invalidAmount != null) {
+            return Assessment.refused(invalidAmount);
+        }
+        if (fromAccountId == toAccountId) {
+            return Assessment.refused(new LedgerRefusedException(SAME_ACCOUNT, fromAccountId,
+                    "cannot transfer from account " + fromAccountId + " to itself"));
+        }
+
+        Map<Long, LockedAccount> locked = new HashMap<>();
+        for (long id : ascending(fromAccountId, toAccountId)) {
+            Optional<LockedAccount> account = tryLockAccount(id);
+            if (account.isEmpty()) {
+                return Assessment.refused(unknownAccount(id));
+            }
+            locked.put(id, account.get());
+        }
+        LockedAccount from = locked.get(fromAccountId);
+        LockedAccount to = locked.get(toAccountId);
+        for (LockedAccount account : new LockedAccount[] {from, to}) {
+            if (account.type() != AccountType.CUSTOMER) {
+                return Assessment.refused(notCustomer(account.id()));
+            }
+        }
+
+        // The row is locked, so this balance cannot change before we commit.
+        if (from.balancePaise() < amountPaise) {
+            return Assessment.refused(new LedgerRefusedException(INSUFFICIENT_FUNDS, from.id(),
+                    "account " + from.id() + " holds " + from.balancePaise() + " paise, needs " + amountPaise));
+        }
+        return new Assessment(null, from, to);
     }
 
     /** Locks both accounts, lower ID first. Refuses if either does not exist. */
@@ -136,12 +193,15 @@ public class LedgerService {
     }
 
     private LockedAccount lockAccount(long accountId) {
+        return tryLockAccount(accountId).orElseThrow(() -> unknownAccount(accountId));
+    }
+
+    private Optional<LockedAccount> tryLockAccount(long accountId) {
         return jdbc.sql("SELECT id, type, balance_paise FROM accounts WHERE id = :id FOR UPDATE")
                 .param("id", accountId)
                 .query((rs, rowNum) -> new LockedAccount(
                         rs.getLong("id"), AccountType.valueOf(rs.getString("type")), rs.getLong("balance_paise")))
-                .optional()
-                .orElseThrow(() -> unknownAccount(accountId));
+                .optional();
     }
 
     /** Writes the journal entry, its two postings and both cached balances. Both accounts must be locked. */
@@ -185,20 +245,37 @@ public class LedgerService {
     }
 
     private static void requirePositive(long amountPaise) {
-        if (amountPaise <= 0) {
-            throw new LedgerRefusedException(INVALID_AMOUNT, "amount must be positive, was " + amountPaise + " paise");
+        LedgerRefusedException invalid = checkAmount(amountPaise);
+        if (invalid != null) {
+            throw invalid;
         }
+    }
+
+    private static LedgerRefusedException checkAmount(long amountPaise) {
+        if (amountPaise <= 0) {
+            return new LedgerRefusedException(INVALID_AMOUNT, "amount must be positive, was " + amountPaise + " paise");
+        }
+        if (amountPaise > MAX_AMOUNT_PAISE) {
+            return new LedgerRefusedException(INVALID_AMOUNT,
+                    "amount must be at most " + MAX_AMOUNT_PAISE + " paise, was " + amountPaise);
+        }
+        return null;
     }
 
     private static LockedAccount requireCustomer(LockedAccount account) {
         if (account.type() != AccountType.CUSTOMER) {
-            throw new LedgerRefusedException(NOT_A_CUSTOMER_ACCOUNT, "account " + account.id() + " is not a customer account");
+            throw notCustomer(account.id());
         }
         return account;
     }
 
+    private static LedgerRefusedException notCustomer(long accountId) {
+        return new LedgerRefusedException(NOT_A_CUSTOMER_ACCOUNT, accountId,
+                "account " + accountId + " is not a customer account");
+    }
+
     private static LedgerRefusedException unknownAccount(long accountId) {
-        return new LedgerRefusedException(UNKNOWN_ACCOUNT, "account " + accountId + " does not exist");
+        return new LedgerRefusedException(UNKNOWN_ACCOUNT, accountId, "account " + accountId + " does not exist");
     }
 
     private static Account mapAccount(ResultSet rs, int rowNum) throws SQLException {

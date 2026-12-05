@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ledgerguard.IntegrationTestBase;
+import com.ledgerguard.LedgerChecks;
 import com.ledgerguard.ledger.LedgerRefusedException.Reason;
 import java.util.List;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -28,7 +29,7 @@ class LedgerServiceTest extends IntegrationTestBase {
 
     /** Runs a call that must be refused for the given reason and checks that it changed nothing at all. */
     private void assertRefusedAndNothingChanged(Reason reason, ThrowingCallable call) {
-        Snapshot before = snapshot();
+        LedgerChecks.Snapshot before = snapshot();
 
         assertThatThrownBy(call)
                 .isInstanceOf(LedgerRefusedException.class)

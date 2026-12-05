@@ -1,0 +1,108 @@
+package com.ledgerguard;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.math.BigDecimal;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/**
+ * The ledger and payment invariants, checked with plain SQL that does not use ReconciliationService, so a
+ * bug there cannot hide a bug elsewhere. Used after every in-process test and by the crash tests, which
+ * look at the database of an application they have just killed.
+ */
+public final class LedgerChecks {
+
+    private LedgerChecks() {
+    }
+
+    public static void assertConsistent(JdbcClient jdbc) {
+        BigDecimal sumOfBalances = jdbc.sql("SELECT COALESCE(SUM(balance_paise), 0) FROM accounts")
+                .query(BigDecimal.class).single();
+        BigDecimal sumOfPostings = jdbc.sql("SELECT COALESCE(SUM(amount_paise), 0) FROM postings")
+                .query(BigDecimal.class).single();
+        long badEntries = count(jdbc, """
+                SELECT je.id FROM journal_entries je LEFT JOIN postings p ON p.journal_entry_id = je.id
+                 GROUP BY je.id HAVING COUNT(p.id) < 2 OR COALESCE(SUM(p.amount_paise), 0) <> 0
+                """);
+        long cachedBalanceMismatches = count(jdbc, """
+                SELECT a.id FROM accounts a LEFT JOIN postings p ON p.account_id = a.id
+                 GROUP BY a.id HAVING a.balance_paise <> COALESCE(SUM(p.amount_paise), 0)
+                """);
+        long negativeCustomers = count(jdbc, "SELECT id FROM accounts WHERE type = 'CUSTOMER' AND balance_paise < 0");
+        long paymentsWithoutKey = count(jdbc, """
+                SELECT p.id FROM payments p
+                 WHERE NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.payment_id = p.id)
+                """);
+        long postedNotMatchingEntry = count(jdbc, """
+                SELECT p.id FROM payments p
+                 WHERE p.status = 'POSTED'
+                   AND (SELECT COUNT(*) FROM postings po WHERE po.journal_entry_id = p.journal_entry_id) <> 2
+                    OR p.status = 'POSTED'
+                   AND (SELECT COUNT(*) FROM postings po
+                         WHERE po.journal_entry_id = p.journal_entry_id
+                           AND ((po.account_id = p.from_account_id AND po.amount_paise = -p.amount_paise)
+                             OR (po.account_id = p.to_account_id AND po.amount_paise = p.amount_paise))) <> 2
+                """);
+        long declinedWithEntry = count(jdbc,
+                "SELECT id FROM payments WHERE status = 'DECLINED' AND journal_entry_id IS NOT NULL");
+
+        assertThat(sumOfBalances).as("all balances sum to zero").isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(sumOfPostings).as("all postings sum to zero").isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(badEntries).as("entries with < 2 postings or a non-zero sum").isZero();
+        assertThat(cachedBalanceMismatches).as("cached balance != sum of postings").isZero();
+        assertThat(negativeCustomers).as("negative customer balances").isZero();
+        assertThat(paymentsWithoutKey).as("payments without an idempotency record").isZero();
+        assertThat(postedNotMatchingEntry).as("POSTED payments whose entry does not match").isZero();
+        assertThat(declinedWithEntry).as("DECLINED payments with a journal entry").isZero();
+    }
+
+    private static long count(JdbcClient jdbc, String select) {
+        return jdbc.sql("SELECT COUNT(*) FROM (" + select + ") x").query(Long.class).single();
+    }
+
+    /** Everything a refused request must leave untouched. */
+    public record Snapshot(Map<Long, Long> balances, long journalEntries, long postings, long payments,
+                           long idempotencyKeys) {
+    }
+
+    public static Snapshot snapshot(JdbcClient jdbc) {
+        Map<Long, Long> balances = new LinkedHashMap<>();
+        jdbc.sql("SELECT id, balance_paise FROM accounts ORDER BY id")
+                .query(rs -> {
+                    balances.put(rs.getLong("id"), rs.getLong("balance_paise"));
+                });
+        return new Snapshot(balances,
+                jdbc.sql("SELECT COUNT(*) FROM journal_entries").query(Long.class).single(),
+                jdbc.sql("SELECT COUNT(*) FROM postings").query(Long.class).single(),
+                jdbc.sql("SELECT COUNT(*) FROM payments").query(Long.class).single(),
+                jdbc.sql("SELECT COUNT(*) FROM idempotency_keys").query(Long.class).single());
+    }
+
+    /** Idempotency records for this key: 0 or 1. */
+    public static long keyRecords(JdbcClient jdbc, String key) {
+        return jdbc.sql("SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key = :key")
+                .param("key", key).query(Long.class).single();
+    }
+
+    /**
+     * Every payment from this account, whatever key it has or lacks. Tests use fresh accounts, so this
+     * counts the payments a test created even if a bug stored them under no key or the same key.
+     */
+    public static long paymentsFrom(JdbcClient jdbc, long accountId) {
+        return jdbc.sql("SELECT COUNT(*) FROM payments WHERE from_account_id = :id")
+                .param("id", accountId).query(Long.class).single();
+    }
+
+    /** Journal entries that touch this account (fundings, transfers and posted payments). */
+    public static long entriesTouching(JdbcClient jdbc, long accountId) {
+        return jdbc.sql("SELECT COUNT(DISTINCT journal_entry_id) FROM postings WHERE account_id = :id")
+                .param("id", accountId).query(Long.class).single();
+    }
+
+    public static long balance(JdbcClient jdbc, long accountId) {
+        return jdbc.sql("SELECT balance_paise FROM accounts WHERE id = :id").param("id", accountId)
+                .query(Long.class).single();
+    }
+}
