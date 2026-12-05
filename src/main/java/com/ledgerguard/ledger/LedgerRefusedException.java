@@ -15,13 +15,24 @@ public class LedgerRefusedException extends RuntimeException {
     }
 
     private final Reason reason;
+    private final Long accountId;
 
     public LedgerRefusedException(Reason reason, String message) {
+        this(reason, null, message);
+    }
+
+    public LedgerRefusedException(Reason reason, Long accountId, String message) {
         super(message);
         this.reason = reason;
+        this.accountId = accountId;
     }
 
     public Reason reason() {
         return reason;
+    }
+
+    /** The account the refusal is about, when it is about one account; otherwise null. */
+    public Long accountId() {
+        return accountId;
     }
 }

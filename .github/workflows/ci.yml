@@ -14,7 +14,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The crash tests start the application as a separate JVM about 20 times.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 

@@ -1,9 +1,12 @@
 package com.ledgerguard.reconciliation;
 
+import static com.ledgerguard.ApiClient.newKey;
+import static com.ledgerguard.ApiClient.paymentBody;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ledgerguard.IntegrationTestBase;
+import com.ledgerguard.LedgerChecks;
 import java.lang.reflect.Method;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
@@ -111,12 +114,77 @@ class ReconciliationTest extends IntegrationTestBase {
         });
     }
 
+    private long insertPayment(long from, long to, long amount, String status, String reason, Long entry) {
+        return jdbc.sql("INSERT INTO payments (from_account_id, to_account_id, amount_paise, status, decline_reason,"
+                        + " journal_entry_id) VALUES (:f, :t, :a, :s, :r, :e) RETURNING id")
+                .param("f", from).param("t", to).param("a", amount).param("s", status).param("r", reason)
+                .param("e", entry)
+                .query(Long.class).single();
+    }
+
+    private void insertKey(String key, long paymentId) {
+        jdbc.sql("INSERT INTO idempotency_keys (idempotency_key, request_hash, payment_id, response_status, response_body)"
+                        + " VALUES (:k, :h, :p, 201, '{}')")
+                .param("k", key).param("h", new byte[32]).param("p", paymentId).update();
+    }
+
+    @Test
+    void reportsPaymentWithoutIdempotencyKey() {
+        long a = newAccount("a").id();
+        long b = newAccount("b").id();
+
+        inRolledBackTransaction(ignored -> {
+            long payment = insertPayment(a, b, 100, "DECLINED", "INSUFFICIENT_FUNDS", null);
+
+            ReconciliationReport report = reconciliation.reconcile();
+
+            assertThat(report.clean()).isFalse();
+            assertThat(report.paymentProblems())
+                    .containsExactly(new PaymentProblem(payment, PaymentProblem.MISSING_IDEMPOTENCY_KEY));
+            assertThat(report.balanceMismatches()).isEmpty();
+        });
+    }
+
+    @Test
+    void reportsPostedPaymentThatDoesNotMatchItsJournalEntry() {
+        long a = fundedAccount("a", 10_000);
+        long b = newAccount("b").id();
+        long entry = ledger.transfer(a, b, 3_000).journalEntryId();
+
+        inRolledBackTransaction(ignored -> {
+            long payment = insertPayment(a, b, 2_999, "POSTED", null, entry);
+            insertKey("reconcile-mismatch-0001", payment);
+
+            ReconciliationReport report = reconciliation.reconcile();
+
+            assertThat(report.clean()).isFalse();
+            assertThat(report.paymentProblems())
+                    .containsExactly(new PaymentProblem(payment, PaymentProblem.JOURNAL_ENTRY_MISMATCH));
+        });
+    }
+
+    @Test
+    void consistentPaymentsAreClean() {
+        long a = fundedAccount("a", 10_000);
+        long b = newAccount("b").id();
+        assertThat(api.post("/payments", paymentBody(a, b, 1_000),
+                newKey()).status()).isEqualTo(201);
+        assertThat(api.post("/payments", paymentBody(a, b, 1_000_000),
+                newKey()).status()).isEqualTo(201);
+
+        ReconciliationReport report = reconciliation.reconcile();
+
+        assertThat(report.clean()).isTrue();
+        assertThat(report.paymentProblems()).isEmpty();
+        assertThat(report.paymentsChecked()).isGreaterThanOrEqualTo(2);
+    }
+
     @Test
     void reconcileRunsReadOnlyInItsOwnTransaction_andChangesNothing() throws Exception {
         fundedAccount("a", 1_000);
 
         // 1. reconcile() changes nothing.
-        Snapshot before = snapshot();
+        LedgerChecks.Snapshot before = snapshot();
         reconciliation.reconcile();
         assertThat(snapshot()).isEqualTo(before);
 
@@ -151,6 +219,8 @@ class ReconciliationTest extends IntegrationTestBase {
                 .jsonPath("$.balanceMismatches").isEmpty()
                 .jsonPath("$.unbalancedEntries").isEmpty()
                 .jsonPath("$.negativeCustomerAccounts").isEmpty()
+                .jsonPath("$.paymentProblems").isEmpty()
+                .jsonPath("$.paymentsChecked").isNumber()
                 .jsonPath("$.checkedAt").isNotEmpty();
     }
 }

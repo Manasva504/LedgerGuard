@@ -92,6 +92,19 @@
                             <goal>properties</goal>
                         </goals>
                     </execution>
+                    <!-- The crash tests start the application as a separate JVM and kill it. They read its
+                         classpath (every dependency, test scope included) from this file. -->
+                    <execution>
+                        <id>classpath-for-child-processes</id>
+                        <phase>generate-test-resources</phase>
+                        <goals>
+                            <goal>build-classpath</goal>
+                        </goals>
+                        <configuration>
+                            <includeScope>test</includeScope>
+                            <outputFile>${project.build.directory}/test-classpath.txt</outputFile>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
             <!-- Tests run one at a time (no parallel execution): some assertions count rows globally.
