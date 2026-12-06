@@ -1,0 +1,43 @@
+{
+  "model_version": "xgb-07f0c1d8942f",
+  "http_sequential": {
+    "requests": 5000,
+    "mean_ms": 2.595,
+    "p50_ms": 2.387,
+    "p90_ms": 3.16,
+    "p95_ms": 3.826,
+    "p99_ms": 5.888,
+    "max_ms": 18.195,
+    "warmup": 200,
+    "note": "one keep-alive client, one request at a time; client time included"
+  },
+  "http_concurrent": {
+    "requests": 5000,
+    "mean_ms": 13.772,
+    "p50_ms": 13.422,
+    "p90_ms": 16.856,
+    "p95_ms": 18.901,
+    "p99_ms": 23.926,
+    "max_ms": 66.418,
+    "clients": 8,
+    "throughput_per_s": 577.9
+  },
+  "in_process_score_payment": {
+    "requests": 5000,
+    "mean_ms": 1.17,
+    "p50_ms": 1.041,
+    "p90_ms": 1.534,
+    "p95_ms": 1.906,
+    "p99_ms": 3.568,
+    "max_ms": 8.716,
+    "note": "features, prediction and TreeSHAP reason codes, no HTTP"
+  },
+  "environment": {
+    "server": "uvicorn, 1 worker, 127.0.0.1",
+    "client": "Python http.client",
+    "python": "3.14.6",
+    "os": "Windows-11",
+    "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "cpu_count": 16
+  }
+}

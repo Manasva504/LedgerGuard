@@ -1,0 +1,12 @@
+# Local virtual environment and Python caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Never commit data. The PaySim CSV stays outside the repository (see README.md); these patterns
+# are a safety net in case a copy lands in this folder.
+*.csv
+*.csv.gz
+*.zip
+*.parquet

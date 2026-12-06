@@ -4,7 +4,7 @@
 
 A payments backend that never loses or double-applies money, and scores every payment for fraud in real time with a model trained and measured in this project.
 
-> **Status: M2, the payments API.** A JSON API for accounts and payments on top of the M1 double-entry ledger. Every payment carries an idempotency key, so retries never pay twice, and the app can be killed at any point in a payment without leaving anything half-written. Fraud scoring arrives in M3 and M4. See the [roadmap](#roadmap).
+> **Status: M3, the fraud model.** A fraud model trained and measured on the public PaySim dataset, served by a small Python service in [`risk-service/`](risk-service/). The Java payments API from M2 does not call it yet: that wiring is M4. See the [roadmap](#roadmap).
 
 ## Stack
 
@@ -16,6 +16,7 @@ A payments backend that never loses or double-applies money, and scores every pa
 | Migrations | Flyway 12.11 |
 | Tests | JUnit 6 (Jupiter) and Testcontainers 2.0: the tests run against a real PostgreSQL |
 | Build | Maven wrapper: Maven 3.10.2 is downloaded automatically |
+| Risk service | Python 3.14: XGBoost 3.4, scikit-learn 1.9, FastAPI 0.165 on uvicorn, pytest |
 | CI | GitHub Actions |
 
 ## Prerequisites
@@ -232,10 +233,29 @@ The database also enforces this, in `V3__payments.sql`:
 - **Keys are global, not per client**, because there is no authentication yet. Another client that chose the same key would get your stored response. Random keys such as UUIDs make this practically impossible. With authentication, keys will be scoped to the client.
 - **Funding has no idempotency key.** It is an admin tool for creating test money, and retrying it funds twice.
 
+## The risk service
+
+[`risk-service/`](risk-service/) holds the fraud model and the service that serves it. Its [README](risk-service/README.md) covers setup, the dataset and the API; the [model card](risk-service/MODEL_CARD.md) covers the data, the features, the results and the limitations.
+
+- **The model** scores a payment before money moves (D6), from five facts LedgerGuard knows at that moment: the amount, both balances, the local hour, and how many payments the destination has received.
+- **The service** answers `POST /score` with a score, a band (ALLOW, REVIEW or DECLINE), reason codes and the model version, in about 2.4 ms (p50) and 5.9 ms (p99).
+- **The thresholds** (D8) were chosen on validation days, then measured on later days. On the test days the model declined all 534 frauds and no genuine payment, and sent 0.69% of payments (8.5 a day) to review.
+
+Those results reflect PaySim's simulated fraud, which is almost separable. A one-line rule, "decline when the amount equals the source balance", catches 96.6% of it.
+
+> **Warning:** the model is not fit for real payments. PaySim's fraudsters almost always send the whole balance and its genuine customers never do, so the model declines honest customers who send their whole balance, for example when moving savings. A real deployment would need real data and retraining. See the model card's [limitations](risk-service/MODEL_CARD.md#limitations).
+
 ## Run the tests
 
 ```powershell
 .\mvnw test
+```
+
+The risk service has its own tests, which need Python 3.14 but neither Docker nor the dataset (setup in [its README](risk-service/README.md#setup)):
+
+```powershell
+cd risk-service
+.\.venv\Scripts\python.exe -m pytest
 ```
 
 Docker must be running. The tests start their own throwaway PostgreSQL 18.7 containers with Testcontainers, so they don't use or change the `docker compose` database. The first run downloads Maven, the dependencies and the PostgreSQL image, so it takes a few minutes; later runs take about two minutes, most of it the crash tests.
@@ -278,7 +298,7 @@ Tests run one at a time, because some assertions count rows across the whole dat
 .\mvnw test "-Dtest=ConcurrencyTest"
 ```
 
-CI runs the same tests on every push and every pull request.
+CI runs both test suites on every push and every pull request, as two jobs: `test` for the Java app and `risk-service` for the Python service.
 
 ## Project layout
 
@@ -294,8 +314,14 @@ src/main/resources/
   db/migration/                      Flyway migrations (V1 empty; V2 the ledger; V3 payments and idempotency)
 src/test/java/com/ledgerguard/       tests, run against Testcontainers PostgreSQL
   crash/                             crash and database-timeout tests, run against the app as a separate process
+risk-service/                        the fraud model and the Python risk service (M3)
+  risk_service/                      features, training, evaluation, the FastAPI service
+  models/                            the trained model, its thresholds and golden examples
+  reports/                           generated results, data analysis, charts, latency
+  tests/                             pytest; runs without the dataset
+  MODEL_CARD.md                      what the model is, how it was measured, its limitations
 docker-compose.yml                   local PostgreSQL for running the app
-.github/workflows/ci.yml             CI: the tests on every push and pull request
+.github/workflows/ci.yml             CI: both test suites on every push and pull request
 ```
 
 ## Roadmap
@@ -304,7 +330,7 @@ docker-compose.yml                   local PostgreSQL for running the app
 |---|---|
 | M0 | Skeleton: Spring Boot, PostgreSQL, Flyway, `/health`, Testcontainers, CI |
 | M1 | Ledger core: double-entry accounts and postings, safe concurrent transfers, reconciliation |
-| **M2 (current)** | Payments API: idempotency keys, crash and retry safety |
-| M3 | Fraud model: Python service trained on PaySim, measured by precision, recall and PR-AUC |
+| M2 | Payments API: idempotency keys, crash and retry safety |
+| **M3 (current)** | Fraud model: Python service trained on PaySim, measured by precision, recall and PR-AUC |
 | M4 | Real-time scoring: fallback rules when the risk service is down, review queue, live dashboard |
 | M5 | Release v1.0.0: architecture docs, benchmarks, demo |

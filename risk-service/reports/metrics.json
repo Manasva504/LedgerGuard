@@ -1,0 +1,1100 @@
+{
+  "model_version": "xgb-07f0c1d8942f",
+  "seed": 42,
+  "dataset": {
+    "file": "PS_20174392719_1491204439457_log.csv",
+    "sha256": "16910f90577b0d981bf8ff289714510bb89bc71bff7d3f220f024e287e4eea6b",
+    "rows": 6362620,
+    "transfers": 532909,
+    "scored_payments": 25397,
+    "scored_fraud": 4092
+  },
+  "split": {
+    "train": {
+      "steps": [
+        1,
+        240
+      ],
+      "days": [
+        1,
+        10
+      ],
+      "payments": 12811,
+      "fraud": 1345,
+      "fraud_rate": 0.10498790102255874
+    },
+    "validation": {
+      "steps": [
+        241,
+        312
+      ],
+      "days": [
+        11,
+        13
+      ],
+      "payments": 4431,
+      "fraud": 401,
+      "fraud_rate": 0.09049875874520424
+    },
+    "test": {
+      "steps": [
+        313,
+        408
+      ],
+      "days": [
+        14,
+        17
+      ],
+      "payments": 4911,
+      "fraud": 534,
+      "fraud_rate": 0.10873549175320708
+    },
+    "late_test": {
+      "steps": [
+        409,
+        743
+      ],
+      "days": [
+        18,
+        31
+      ],
+      "payments": 3244,
+      "fraud": 1812,
+      "fraud_rate": 0.5585696670776819
+    }
+  },
+  "xgboost": {
+    "params": {
+      "objective": "binary:logistic",
+      "eval_metric": "logloss",
+      "tree_method": "hist",
+      "max_depth": 4,
+      "learning_rate": 0.05,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "min_child_weight": 1.0,
+      "reg_lambda": 1.0
+    },
+    "max_rounds": 2000,
+    "early_stopping_rounds": 100,
+    "trees": 349,
+    "scale_pos_weight": 8.524907063197025
+  },
+  "logistic_regression": {
+    "class_weight": "balanced",
+    "C": 1.0,
+    "encoding": "log1p amounts, balances and count; full-balance, empty-destination and never-paid flags; one-hot hour; standardised"
+  },
+  "models": {
+    "rule": {
+      "validation": {
+        "payments": 4431,
+        "fraud": 401,
+        "fraud_rate": 0.09049875874520424,
+        "pr_auc": 0.9591745078738496,
+        "roc_auc": 0.9775561097256857
+      },
+      "test": {
+        "payments": 4911,
+        "fraud": 534,
+        "fraud_rate": 0.10873549175320708,
+        "pr_auc": 0.9699573761265127,
+        "roc_auc": 0.9831460674157304
+      },
+      "late_test": {
+        "payments": 3244,
+        "fraud": 1812,
+        "fraud_rate": 0.5585696670776819,
+        "pr_auc": 0.9785618822863333,
+        "roc_auc": 0.9757174392935982
+      }
+    },
+    "logistic_regression": {
+      "validation": {
+        "payments": 4431,
+        "fraud": 401,
+        "fraud_rate": 0.09049875874520424,
+        "pr_auc": 1.0,
+        "roc_auc": 1.0
+      },
+      "test": {
+        "payments": 4911,
+        "fraud": 534,
+        "fraud_rate": 0.10873549175320708,
+        "pr_auc": 1.0,
+        "roc_auc": 1.0
+      },
+      "late_test": {
+        "payments": 3244,
+        "fraud": 1812,
+        "fraud_rate": 0.5585696670776819,
+        "pr_auc": 0.9999993915365163,
+        "roc_auc": 0.9999992292229334
+      }
+    },
+    "xgboost": {
+      "validation": {
+        "payments": 4431,
+        "fraud": 401,
+        "fraud_rate": 0.09049875874520424,
+        "pr_auc": 1.0,
+        "roc_auc": 1.0
+      },
+      "test": {
+        "payments": 4911,
+        "fraud": 534,
+        "fraud_rate": 0.10873549175320708,
+        "pr_auc": 1.0,
+        "roc_auc": 1.0
+      },
+      "late_test": {
+        "payments": 3244,
+        "fraud": 1812,
+        "fraud_rate": 0.5585696670776819,
+        "pr_auc": 0.9999999999999999,
+        "roc_auc": 1.0
+      }
+    }
+  },
+  "rule_operating": {
+    "validation": {
+      "flagged": 383,
+      "precision": 1.0,
+      "precision_ci95": [
+        0.990069681692327,
+        1.0
+      ],
+      "recall": 0.9551122194513716,
+      "recall_ci95": [
+        0.9301670420084258,
+        0.9714204610680808
+      ],
+      "genuine_flagged": 0
+    },
+    "test": {
+      "flagged": 516,
+      "precision": 1.0,
+      "precision_ci95": [
+        0.9926103261763525,
+        1.0
+      ],
+      "recall": 0.9662921348314607,
+      "recall_ci95": [
+        0.9473498446649952,
+        0.9785735698147048
+      ],
+      "genuine_flagged": 0
+    },
+    "late_test": {
+      "flagged": 1724,
+      "precision": 1.0,
+      "precision_ci95": [
+        0.9977767295714064,
+        1.0
+      ],
+      "recall": 0.9514348785871964,
+      "recall_ci95": [
+        0.9405469214807367,
+        0.9604127917436254
+      ],
+      "genuine_flagged": 0
+    }
+  },
+  "thresholds": {
+    "review": 0.001006365055218339,
+    "decline": 0.9940306544303894,
+    "decline_min_precision": 0.99,
+    "decline_min_flagged": 20,
+    "review_share": 0.01,
+    "chosen_on": "validation"
+  },
+  "operating": {
+    "validation": {
+      "payments": 4431,
+      "fraud": 401,
+      "genuine": 4030,
+      "days": 3.0,
+      "matrix": {
+        "DECLINE": {
+          "genuine": 0,
+          "fraud": 401
+        },
+        "REVIEW": {
+          "genuine": 44,
+          "fraud": 0
+        },
+        "ALLOW": {
+          "genuine": 3986,
+          "fraud": 0
+        }
+      },
+      "decline": {
+        "count": 401,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.9905112020100799,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9905112020100799,
+          1.0
+        ],
+        "genuine_declined": 0,
+        "false_decline_rate": 0.0,
+        "false_decline_rate_upper95": 0.0007430816622327094
+      },
+      "review": {
+        "count": 44,
+        "share_of_payments": 0.009930038366057324,
+        "per_day": 14.666666666666666,
+        "fraud_share": 0.0,
+        "fraud_share_ci95": [
+          0.0,
+          0.08029560375848066
+        ],
+        "recall": 0.0
+      },
+      "review_or_decline": {
+        "count": 445,
+        "share_of_payments": 0.10042879711126157,
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9905112020100799,
+          1.0
+        ],
+        "flagged_rate_among_genuine": 0.010918114143920596,
+        "flagged_rate_among_genuine_upper95": 0.014015943261017289
+      },
+      "fraud_allowed": 0
+    },
+    "test": {
+      "payments": 4911,
+      "fraud": 534,
+      "genuine": 4377,
+      "days": 4.0,
+      "matrix": {
+        "DECLINE": {
+          "genuine": 0,
+          "fraud": 534
+        },
+        "REVIEW": {
+          "genuine": 34,
+          "fraud": 0
+        },
+        "ALLOW": {
+          "genuine": 4343,
+          "fraud": 0
+        }
+      },
+      "decline": {
+        "count": 534,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.9928576372131721,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9928576372131721,
+          1.0
+        ],
+        "genuine_declined": 0,
+        "false_decline_rate": 0.0,
+        "false_decline_rate_upper95": 0.0006841917589636906
+      },
+      "review": {
+        "count": 34,
+        "share_of_payments": 0.006923233557320301,
+        "per_day": 8.5,
+        "fraud_share": 0.0,
+        "fraud_share_ci95": [
+          0.0,
+          0.10151455415332376
+        ],
+        "recall": 0.0
+      },
+      "review_or_decline": {
+        "count": 568,
+        "share_of_payments": 0.11565872531052739,
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9928576372131721,
+          1.0
+        ],
+        "flagged_rate_among_genuine": 0.007767877541695225,
+        "flagged_rate_among_genuine_upper95": 0.010328376333373185
+      },
+      "fraud_allowed": 0
+    },
+    "late_test": {
+      "payments": 3244,
+      "fraud": 1812,
+      "genuine": 1432,
+      "days": 13.958333333333334,
+      "matrix": {
+        "DECLINE": {
+          "genuine": 0,
+          "fraud": 1809
+        },
+        "REVIEW": {
+          "genuine": 25,
+          "fraud": 3
+        },
+        "ALLOW": {
+          "genuine": 1407,
+          "fraud": 0
+        }
+      },
+      "decline": {
+        "count": 1809,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.9978809736494039,
+          1.0
+        ],
+        "recall": 0.9983443708609272,
+        "recall_ci95": [
+          0.9951434408527424,
+          0.9994367804695059
+        ],
+        "genuine_declined": 0,
+        "false_decline_rate": 0.0,
+        "false_decline_rate_upper95": 0.002089805121383596
+      },
+      "review": {
+        "count": 28,
+        "share_of_payments": 0.008631319358816275,
+        "per_day": 2.005970149253731,
+        "fraud_share": 0.10714285714285714,
+        "fraud_share_ci95": [
+          0.03711836682929999,
+          0.27195851548672156
+        ],
+        "recall": 0.0016556291390728477
+      },
+      "review_or_decline": {
+        "count": 1837,
+        "share_of_payments": 0.5662762022194822,
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9978844745492323,
+          1.0
+        ],
+        "flagged_rate_among_genuine": 0.017458100558659217,
+        "flagged_rate_among_genuine_upper95": 0.02429816609355863
+      },
+      "fraud_allowed": 0
+    }
+  },
+  "logistic_regression_operating": {
+    "thresholds": {
+      "review": 0.02453879276776835,
+      "decline": 0.6457645593851536
+    },
+    "validation": {
+      "payments": 4431,
+      "fraud": 401,
+      "genuine": 4030,
+      "days": 3.0,
+      "matrix": {
+        "DECLINE": {
+          "genuine": 0,
+          "fraud": 401
+        },
+        "REVIEW": {
+          "genuine": 44,
+          "fraud": 0
+        },
+        "ALLOW": {
+          "genuine": 3986,
+          "fraud": 0
+        }
+      },
+      "decline": {
+        "count": 401,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.9905112020100799,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9905112020100799,
+          1.0
+        ],
+        "genuine_declined": 0,
+        "false_decline_rate": 0.0,
+        "false_decline_rate_upper95": 0.0007430816622327094
+      },
+      "review": {
+        "count": 44,
+        "share_of_payments": 0.009930038366057324,
+        "per_day": 14.666666666666666,
+        "fraud_share": 0.0,
+        "fraud_share_ci95": [
+          0.0,
+          0.08029560375848066
+        ],
+        "recall": 0.0
+      },
+      "review_or_decline": {
+        "count": 445,
+        "share_of_payments": 0.10042879711126157,
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9905112020100799,
+          1.0
+        ],
+        "flagged_rate_among_genuine": 0.010918114143920596,
+        "flagged_rate_among_genuine_upper95": 0.014015943261017289
+      },
+      "fraud_allowed": 0
+    },
+    "test": {
+      "payments": 4911,
+      "fraud": 534,
+      "genuine": 4377,
+      "days": 4.0,
+      "matrix": {
+        "DECLINE": {
+          "genuine": 0,
+          "fraud": 534
+        },
+        "REVIEW": {
+          "genuine": 49,
+          "fraud": 0
+        },
+        "ALLOW": {
+          "genuine": 4328,
+          "fraud": 0
+        }
+      },
+      "decline": {
+        "count": 534,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.9928576372131721,
+          1.0
+        ],
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9928576372131721,
+          1.0
+        ],
+        "genuine_declined": 0,
+        "false_decline_rate": 0.0,
+        "false_decline_rate_upper95": 0.0006841917589636906
+      },
+      "review": {
+        "count": 49,
+        "share_of_payments": 0.009977601303196904,
+        "per_day": 12.25,
+        "fraud_share": 0.0,
+        "fraud_share_ci95": [
+          6.938893903907228e-18,
+          0.07269781922049637
+        ],
+        "recall": 0.0
+      },
+      "review_or_decline": {
+        "count": 583,
+        "share_of_payments": 0.11871309305640398,
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9928576372131721,
+          1.0
+        ],
+        "flagged_rate_among_genuine": 0.011194882339501942,
+        "flagged_rate_among_genuine_upper95": 0.014182627354869455
+      },
+      "fraud_allowed": 0
+    },
+    "late_test": {
+      "payments": 3244,
+      "fraud": 1812,
+      "genuine": 1432,
+      "days": 13.958333333333334,
+      "matrix": {
+        "DECLINE": {
+          "genuine": 0,
+          "fraud": 1809
+        },
+        "REVIEW": {
+          "genuine": 9,
+          "fraud": 3
+        },
+        "ALLOW": {
+          "genuine": 1423,
+          "fraud": 0
+        }
+      },
+      "decline": {
+        "count": 1809,
+        "precision": 1.0,
+        "precision_ci95": [
+          0.9978809736494039,
+          1.0
+        ],
+        "recall": 0.9983443708609272,
+        "recall_ci95": [
+          0.9951434408527424,
+          0.9994367804695059
+        ],
+        "genuine_declined": 0,
+        "false_decline_rate": 0.0,
+        "false_decline_rate_upper95": 0.002089805121383596
+      },
+      "review": {
+        "count": 12,
+        "share_of_payments": 0.0036991368680641184,
+        "per_day": 0.8597014925373134,
+        "fraud_share": 0.25,
+        "fraud_share_ci95": [
+          0.08894166839405471,
+          0.5323053349335657
+        ],
+        "recall": 0.0016556291390728477
+      },
+      "review_or_decline": {
+        "count": 1821,
+        "share_of_payments": 0.5613440197287299,
+        "recall": 1.0,
+        "recall_ci95": [
+          0.9978844745492323,
+          1.0
+        ],
+        "flagged_rate_among_genuine": 0.006284916201117319,
+        "flagged_rate_among_genuine_upper95": 0.01094165680523658
+      },
+      "fraud_allowed": 0
+    }
+  },
+  "realistic_precision": [
+    {
+      "fraud_rate": 0.01,
+      "decline_precision_at_measured_rate": 1.0,
+      "decline_precision_worst_case": 0.9365619885611159
+    },
+    {
+      "fraud_rate": 0.001,
+      "decline_precision_at_measured_rate": 1.0,
+      "decline_precision_worst_case": 0.5939979240250083
+    }
+  ],
+  "tradeoffs": {
+    "served model": {
+      "decline": [
+        {
+          "decline_min_precision": 0.95,
+          "decline": 0.9940306544303894,
+          "validation_precision": 1.0,
+          "validation_recall": 1.0,
+          "test_declined": 534,
+          "test_precision": 1.0,
+          "test_recall": 1.0,
+          "test_genuine_declined": 0
+        },
+        {
+          "decline_min_precision": 0.98,
+          "decline": 0.9940306544303894,
+          "validation_precision": 1.0,
+          "validation_recall": 1.0,
+          "test_declined": 534,
+          "test_precision": 1.0,
+          "test_recall": 1.0,
+          "test_genuine_declined": 0
+        },
+        {
+          "decline_min_precision": 0.99,
+          "decline": 0.9940306544303894,
+          "validation_precision": 1.0,
+          "validation_recall": 1.0,
+          "test_declined": 534,
+          "test_precision": 1.0,
+          "test_recall": 1.0,
+          "test_genuine_declined": 0
+        },
+        {
+          "decline_min_precision": 0.995,
+          "decline": 0.9940306544303894,
+          "validation_precision": 1.0,
+          "validation_recall": 1.0,
+          "test_declined": 534,
+          "test_precision": 1.0,
+          "test_recall": 1.0,
+          "test_genuine_declined": 0
+        },
+        {
+          "decline_min_precision": 1.0,
+          "decline": 0.9940306544303894,
+          "validation_precision": 1.0,
+          "validation_recall": 1.0,
+          "test_declined": 534,
+          "test_precision": 1.0,
+          "test_recall": 1.0,
+          "test_genuine_declined": 0
+        }
+      ],
+      "review": [
+        {
+          "review_share": 0.005,
+          "review": 0.0013422333868220448,
+          "decline": 0.9940306544303894,
+          "validation_review_share": 0.004965019183028662,
+          "test_review_count": 20,
+          "test_review_share": 0.004072490327835471,
+          "test_review_per_day": 5.0,
+          "test_review_fraud": 0,
+          "test_review_or_decline_recall": 1.0
+        },
+        {
+          "review_share": 0.01,
+          "review": 0.001006365055218339,
+          "decline": 0.9940306544303894,
+          "validation_review_share": 0.009930038366057324,
+          "test_review_count": 34,
+          "test_review_share": 0.006923233557320301,
+          "test_review_per_day": 8.5,
+          "test_review_fraud": 0,
+          "test_review_or_decline_recall": 1.0
+        },
+        {
+          "review_share": 0.02,
+          "review": 0.0006758718518540263,
+          "decline": 0.9940306544303894,
+          "validation_review_share": 0.020311442112389978,
+          "test_review_count": 84,
+          "test_review_share": 0.01710445937690898,
+          "test_review_per_day": 21.0,
+          "test_review_fraud": 0,
+          "test_review_or_decline_recall": 1.0
+        }
+      ]
+    },
+    "without source-balance features": {
+      "decline": [
+        {
+          "decline_min_precision": 0.95,
+          "decline": 0.958635151386261,
+          "validation_precision": 0.9547511312217195,
+          "validation_recall": 0.5261845386533666,
+          "test_declined": 301,
+          "test_precision": 0.9700996677740864,
+          "test_recall": 0.5468164794007491,
+          "test_genuine_declined": 9
+        },
+        {
+          "decline_min_precision": 0.98,
+          "decline": 0.9734510183334351,
+          "validation_precision": 0.9802955665024631,
+          "validation_recall": 0.49625935162094764,
+          "test_declined": 285,
+          "test_precision": 0.9719298245614035,
+          "test_recall": 0.5187265917602997,
+          "test_genuine_declined": 8
+        },
+        {
+          "decline_min_precision": 0.99,
+          "decline": 0.9945664405822754,
+          "validation_precision": 0.99375,
+          "validation_recall": 0.39650872817955113,
+          "test_declined": 222,
+          "test_precision": 0.9954954954954955,
+          "test_recall": 0.41385767790262173,
+          "test_genuine_declined": 1
+        },
+        {
+          "decline_min_precision": 0.995,
+          "decline": 0.9951232075691223,
+          "validation_precision": 1.0,
+          "validation_recall": 0.3865336658354115,
+          "test_declined": 219,
+          "test_precision": 0.9954337899543378,
+          "test_recall": 0.40823970037453183,
+          "test_genuine_declined": 1
+        },
+        {
+          "decline_min_precision": 1.0,
+          "decline": 0.9951232075691223,
+          "validation_precision": 1.0,
+          "validation_recall": 0.3865336658354115,
+          "test_declined": 219,
+          "test_precision": 0.9954337899543378,
+          "test_recall": 0.40823970037453183,
+          "test_genuine_declined": 1
+        }
+      ],
+      "review": [
+        {
+          "review_share": 0.005,
+          "review": 0.9874223470687866,
+          "decline": 0.9945664405822754,
+          "validation_review_share": 0.004965019183028662,
+          "test_review_count": 31,
+          "test_review_share": 0.006312360008144981,
+          "test_review_per_day": 7.75,
+          "test_review_fraud": 30,
+          "test_review_or_decline_recall": 0.4700374531835206
+        },
+        {
+          "review_share": 0.01,
+          "review": 0.9732131958007812,
+          "decline": 0.9945664405822754,
+          "validation_review_share": 0.009930038366057324,
+          "test_review_count": 63,
+          "test_review_share": 0.012828344532681736,
+          "test_review_per_day": 15.75,
+          "test_review_fraud": 56,
+          "test_review_or_decline_recall": 0.5187265917602997
+        },
+        {
+          "review_share": 0.02,
+          "review": 0.9311303496360779,
+          "decline": 0.9945664405822754,
+          "validation_review_share": 0.020085759422252315,
+          "test_review_count": 110,
+          "test_review_share": 0.022398696803095093,
+          "test_review_per_day": 27.5,
+          "test_review_fraud": 92,
+          "test_review_or_decline_recall": 0.5861423220973783
+        }
+      ]
+    }
+  },
+  "golden_examples": [
+    {
+      "name": "empties the account into an empty, never-paid account at 03:00",
+      "amount_paise": 25000000,
+      "from_balance_paise": 25000000,
+      "to_balance_paise": 0,
+      "hour_of_day": 3,
+      "to_prior_incoming_count": 0,
+      "score": 0.9999667406082153,
+      "band": "DECLINE",
+      "reason_codes": [
+        "AMOUNT_TO_SOURCE_BALANCE",
+        "DESTINATION_BALANCE",
+        "HOUR_OF_DAY"
+      ]
+    },
+    {
+      "name": "small payment to an established account at 14:00",
+      "amount_paise": 250000,
+      "from_balance_paise": 5000000,
+      "to_balance_paise": 1200000,
+      "hour_of_day": 14,
+      "to_prior_incoming_count": 12,
+      "score": 1.1391927728254814e-05,
+      "band": "ALLOW",
+      "reason_codes": []
+    },
+    {
+      "name": "half the balance to an empty, never-paid account at 22:00",
+      "amount_paise": 2000000,
+      "from_balance_paise": 4000000,
+      "to_balance_paise": 0,
+      "hour_of_day": 22,
+      "to_prior_incoming_count": 0,
+      "score": 0.00023980779224075377,
+      "band": "ALLOW",
+      "reason_codes": [
+        "DESTINATION_BALANCE",
+        "DESTINATION_PRIOR_PAYMENTS"
+      ]
+    },
+    {
+      "name": "the whole balance to an established account at 14:00, like moving savings",
+      "amount_paise": 10000000,
+      "from_balance_paise": 10000000,
+      "to_balance_paise": 500000,
+      "hour_of_day": 14,
+      "to_prior_incoming_count": 3,
+      "score": 0.9951061010360718,
+      "band": "DECLINE",
+      "reason_codes": [
+        "AMOUNT_TO_SOURCE_BALANCE"
+      ]
+    },
+    {
+      "name": "99.9% of the balance to an empty, never-paid account at 14:00",
+      "amount_paise": 9990000,
+      "from_balance_paise": 10000000,
+      "to_balance_paise": 0,
+      "hour_of_day": 14,
+      "to_prior_incoming_count": 0,
+      "score": 0.0011363215744495392,
+      "band": "REVIEW",
+      "reason_codes": [
+        "DESTINATION_BALANCE",
+        "DESTINATION_PRIOR_PAYMENTS"
+      ]
+    },
+    {
+      "name": "₹50 lakh of a ₹5 crore balance to an empty, never-paid account at 14:00",
+      "amount_paise": 500000000,
+      "from_balance_paise": 5000000000,
+      "to_balance_paise": 0,
+      "hour_of_day": 14,
+      "to_prior_incoming_count": 0,
+      "score": 0.994239091873169,
+      "band": "DECLINE",
+      "reason_codes": [
+        "AMOUNT",
+        "SOURCE_BALANCE",
+        "DESTINATION_BALANCE"
+      ]
+    }
+  ],
+  "library_versions": {
+    "python": "3.14.6",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "scikit-learn": "1.9.1",
+    "scipy": "1.18.1",
+    "xgboost": "3.4.1"
+  },
+  "ablations": [
+    {
+      "name": "all features (served model)",
+      "features": [
+        "amount_paise",
+        "from_balance_paise",
+        "to_balance_paise",
+        "amount_to_from_balance",
+        "hour_of_day",
+        "to_prior_incoming_count"
+      ],
+      "trees": 349,
+      "review": 0.001006365055218339,
+      "decline": 0.9940306544303894,
+      "test_pr_auc": 1.0,
+      "test_roc_auc": 1.0,
+      "test_decline_precision": 1.0,
+      "test_decline_recall": 1.0,
+      "test_genuine_declined": 0,
+      "test_review_share": 0.006923233557320301,
+      "test_review_or_decline_recall": 1.0,
+      "late_test_pr_auc": 0.9999999999999999
+    },
+    {
+      "name": "without source-balance features",
+      "features": [
+        "amount_paise",
+        "to_balance_paise",
+        "hour_of_day",
+        "to_prior_incoming_count"
+      ],
+      "trees": 969,
+      "review": 0.9732131958007812,
+      "decline": 0.9945664405822754,
+      "test_pr_auc": 0.8427440698537757,
+      "test_roc_auc": 0.9705181323208909,
+      "test_decline_precision": 0.9954954954954955,
+      "test_decline_recall": 0.41385767790262173,
+      "test_genuine_declined": 1,
+      "test_review_share": 0.012828344532681736,
+      "test_review_or_decline_recall": 0.5187265917602997,
+      "late_test_pr_auc": 0.9712139323733289
+    },
+    {
+      "name": "without destination features",
+      "features": [
+        "amount_paise",
+        "from_balance_paise",
+        "amount_to_from_balance",
+        "hour_of_day"
+      ],
+      "trees": 302,
+      "review": 0.00029989785980433226,
+      "decline": 0.9941406846046448,
+      "test_pr_auc": 1.0,
+      "test_roc_auc": 1.0,
+      "test_decline_precision": 1.0,
+      "test_decline_recall": 0.9962546816479401,
+      "test_genuine_declined": 0,
+      "test_review_share": 0.012217470983506415,
+      "test_review_or_decline_recall": 1.0,
+      "late_test_pr_auc": 1.0
+    },
+    {
+      "name": "without hour of day",
+      "features": [
+        "amount_paise",
+        "from_balance_paise",
+        "to_balance_paise",
+        "amount_to_from_balance",
+        "to_prior_incoming_count"
+      ],
+      "trees": 277,
+      "review": 0.0006579793407581747,
+      "decline": 0.9949339032173157,
+      "test_pr_auc": 1.0,
+      "test_roc_auc": 0.9999999999999999,
+      "test_decline_precision": 1.0,
+      "test_decline_recall": 0.99812734082397,
+      "test_genuine_declined": 0,
+      "test_review_share": 0.006108735491753207,
+      "test_review_or_decline_recall": 1.0,
+      "late_test_pr_auc": 1.0000000000000002
+    }
+  ],
+  "seed_stability": {
+    "runs": [
+      {
+        "name": "seed 0",
+        "features": [
+          "amount_paise",
+          "from_balance_paise",
+          "to_balance_paise",
+          "amount_to_from_balance",
+          "hour_of_day",
+          "to_prior_incoming_count"
+        ],
+        "trees": 356,
+        "review": 0.0009904918260872364,
+        "decline": 0.9938541650772095,
+        "test_pr_auc": 1.0,
+        "test_roc_auc": 1.0,
+        "test_decline_precision": 1.0,
+        "test_decline_recall": 0.99812734082397,
+        "test_genuine_declined": 0,
+        "test_review_share": 0.008755854204846264,
+        "test_review_or_decline_recall": 1.0,
+        "late_test_pr_auc": 0.9999999999999999
+      },
+      {
+        "name": "seed 1",
+        "features": [
+          "amount_paise",
+          "from_balance_paise",
+          "to_balance_paise",
+          "amount_to_from_balance",
+          "hour_of_day",
+          "to_prior_incoming_count"
+        ],
+        "trees": 348,
+        "review": 0.0008440984529443085,
+        "decline": 0.9941129088401794,
+        "test_pr_auc": 1.0,
+        "test_roc_auc": 1.0,
+        "test_decline_precision": 1.0,
+        "test_decline_recall": 1.0,
+        "test_genuine_declined": 0,
+        "test_review_share": 0.007126858073712075,
+        "test_review_or_decline_recall": 1.0,
+        "late_test_pr_auc": 1.0
+      },
+      {
+        "name": "seed 2",
+        "features": [
+          "amount_paise",
+          "from_balance_paise",
+          "to_balance_paise",
+          "amount_to_from_balance",
+          "hour_of_day",
+          "to_prior_incoming_count"
+        ],
+        "trees": 347,
+        "review": 0.0009002283914014697,
+        "decline": 0.9941946864128113,
+        "test_pr_auc": 1.0,
+        "test_roc_auc": 1.0,
+        "test_decline_precision": 1.0,
+        "test_decline_recall": 0.99812734082397,
+        "test_genuine_declined": 0,
+        "test_review_share": 0.006719609040928528,
+        "test_review_or_decline_recall": 1.0,
+        "late_test_pr_auc": 1.0
+      },
+      {
+        "name": "seed 3",
+        "features": [
+          "amount_paise",
+          "from_balance_paise",
+          "to_balance_paise",
+          "amount_to_from_balance",
+          "hour_of_day",
+          "to_prior_incoming_count"
+        ],
+        "trees": 321,
+        "review": 0.0008783804369159043,
+        "decline": 0.9931837916374207,
+        "test_pr_auc": 1.0,
+        "test_roc_auc": 1.0,
+        "test_decline_precision": 1.0,
+        "test_decline_recall": 0.99812734082397,
+        "test_genuine_declined": 0,
+        "test_review_share": 0.006923233557320301,
+        "test_review_or_decline_recall": 1.0,
+        "late_test_pr_auc": 1.0
+      },
+      {
+        "name": "seed 4",
+        "features": [
+          "amount_paise",
+          "from_balance_paise",
+          "to_balance_paise",
+          "amount_to_from_balance",
+          "hour_of_day",
+          "to_prior_incoming_count"
+        ],
+        "trees": 329,
+        "review": 0.0008829402504488826,
+        "decline": 0.9940690994262695,
+        "test_pr_auc": 1.0,
+        "test_roc_auc": 1.0,
+        "test_decline_precision": 1.0,
+        "test_decline_recall": 0.9962546816479401,
+        "test_genuine_declined": 0,
+        "test_review_share": 0.007737731622887396,
+        "test_review_or_decline_recall": 1.0,
+        "late_test_pr_auc": 1.0
+      }
+    ],
+    "summary": {
+      "test_pr_auc": {
+        "mean": 1.0,
+        "sd": 0.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "test_roc_auc": {
+        "mean": 1.0,
+        "sd": 0.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "test_decline_precision": {
+        "mean": 1.0,
+        "sd": 0.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "test_decline_recall": {
+        "mean": 0.9981273408239701,
+        "sd": 0.0013241700022220023,
+        "min": 0.9962546816479401,
+        "max": 1.0
+      },
+      "test_review_share": {
+        "mean": 0.007452657299938914,
+        "sd": 0.0008220985232411465,
+        "min": 0.006719609040928528,
+        "max": 0.008755854204846264
+      },
+      "test_review_or_decline_recall": {
+        "mean": 1.0,
+        "sd": 0.0,
+        "min": 1.0,
+        "max": 1.0
+      },
+      "trees": {
+        "mean": 340.2,
+        "sd": 14.584238067173754,
+        "min": 321.0,
+        "max": 356.0
+      }
+    }
+  }
+}

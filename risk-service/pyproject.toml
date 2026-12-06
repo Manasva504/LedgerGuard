@@ -1,0 +1,12 @@
+# The risk service is not packaged: this file holds tool settings only.
+# Its dependencies are pinned in requirements.txt and requirements-dev.txt.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["-ra", "--strict-markers"]
+markers = [
+    "dataset: needs the real PaySim CSV in PAYSIM_CSV; skipped when it is not set",
+]
+# numpy's overflow, divide-by-zero and invalid-value warnings mean a wrong number somewhere: fail the test
+filterwarnings = ["error::RuntimeWarning"]
