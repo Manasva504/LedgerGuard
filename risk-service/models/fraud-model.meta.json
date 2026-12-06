@@ -1,0 +1,191 @@
+{
+  "model_version": "xgb-07f0c1d8942f",
+  "model_file": "fraud-model.json",
+  "model_sha256": "07f0c1d8942feb8747fa341c95116abe7f7c406cdaef214142fbfc4d239428d3",
+  "features": [
+    "amount_paise",
+    "from_balance_paise",
+    "to_balance_paise",
+    "amount_to_from_balance",
+    "hour_of_day",
+    "to_prior_incoming_count"
+  ],
+  "thresholds": {
+    "review": 0.001006365055218339,
+    "decline": 0.9940306544303894
+  },
+  "trained_on": {
+    "dataset": "PS_20174392719_1491204439457_log.csv",
+    "rows": 6362620,
+    "transfers": 532909,
+    "scored_payments": 25397,
+    "split": {
+      "train": {
+        "steps": [
+          1,
+          240
+        ],
+        "days": [
+          1,
+          10
+        ],
+        "payments": 12811,
+        "fraud": 1345,
+        "fraud_rate": 0.10498790102255874
+      },
+      "validation": {
+        "steps": [
+          241,
+          312
+        ],
+        "days": [
+          11,
+          13
+        ],
+        "payments": 4431,
+        "fraud": 401,
+        "fraud_rate": 0.09049875874520424
+      },
+      "test": {
+        "steps": [
+          313,
+          408
+        ],
+        "days": [
+          14,
+          17
+        ],
+        "payments": 4911,
+        "fraud": 534,
+        "fraud_rate": 0.10873549175320708
+      },
+      "late_test": {
+        "steps": [
+          409,
+          743
+        ],
+        "days": [
+          18,
+          31
+        ],
+        "payments": 3244,
+        "fraud": 1812,
+        "fraud_rate": 0.5585696670776819
+      }
+    }
+  },
+  "threshold_rules": {
+    "decline_min_precision": 0.99,
+    "decline_min_flagged": 20,
+    "review_share": 0.01,
+    "chosen_on": "validation"
+  },
+  "xgboost": {
+    "params": {
+      "objective": "binary:logistic",
+      "eval_metric": "logloss",
+      "tree_method": "hist",
+      "max_depth": 4,
+      "learning_rate": 0.05,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "min_child_weight": 1.0,
+      "reg_lambda": 1.0
+    },
+    "seed": 42,
+    "trees": 349,
+    "scale_pos_weight": 8.524907063197025
+  },
+  "library_versions": {
+    "python": "3.14.6",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "scikit-learn": "1.9.1",
+    "scipy": "1.18.1",
+    "xgboost": "3.4.1"
+  },
+  "golden_examples": [
+    {
+      "name": "empties the account into an empty, never-paid account at 03:00",
+      "amount_paise": 25000000,
+      "from_balance_paise": 25000000,
+      "to_balance_paise": 0,
+      "hour_of_day": 3,
+      "to_prior_incoming_count": 0,
+      "score": 0.9999667406082153,
+      "band": "DECLINE",
+      "reason_codes": [
+        "AMOUNT_TO_SOURCE_BALANCE",
+        "DESTINATION_BALANCE",
+        "HOUR_OF_DAY"
+      ]
+    },
+    {
+      "name": "small payment to an established account at 14:00",
+      "amount_paise": 250000,
+      "from_balance_paise": 5000000,
+      "to_balance_paise": 1200000,
+      "hour_of_day": 14,
+      "to_prior_incoming_count": 12,
+      "score": 1.1391927728254814e-05,
+      "band": "ALLOW",
+      "reason_codes": []
+    },
+    {
+      "name": "half the balance to an empty, never-paid account at 22:00",
+      "amount_paise": 2000000,
+      "from_balance_paise": 4000000,
+      "to_balance_paise": 0,
+      "hour_of_day": 22,
+      "to_prior_incoming_count": 0,
+      "score": 0.00023980779224075377,
+      "band": "ALLOW",
+      "reason_codes": [
+        "DESTINATION_BALANCE",
+        "DESTINATION_PRIOR_PAYMENTS"
+      ]
+    },
+    {
+      "name": "the whole balance to an established account at 14:00, like moving savings",
+      "amount_paise": 10000000,
+      "from_balance_paise": 10000000,
+      "to_balance_paise": 500000,
+      "hour_of_day": 14,
+      "to_prior_incoming_count": 3,
+      "score": 0.9951061010360718,
+      "band": "DECLINE",
+      "reason_codes": [
+        "AMOUNT_TO_SOURCE_BALANCE"
+      ]
+    },
+    {
+      "name": "99.9% of the balance to an empty, never-paid account at 14:00",
+      "amount_paise": 9990000,
+      "from_balance_paise": 10000000,
+      "to_balance_paise": 0,
+      "hour_of_day": 14,
+      "to_prior_incoming_count": 0,
+      "score": 0.0011363215744495392,
+      "band": "REVIEW",
+      "reason_codes": [
+        "DESTINATION_BALANCE",
+        "DESTINATION_PRIOR_PAYMENTS"
+      ]
+    },
+    {
+      "name": "₹50 lakh of a ₹5 crore balance to an empty, never-paid account at 14:00",
+      "amount_paise": 500000000,
+      "from_balance_paise": 5000000000,
+      "to_balance_paise": 0,
+      "hour_of_day": 14,
+      "to_prior_incoming_count": 0,
+      "score": 0.994239091873169,
+      "band": "DECLINE",
+      "reason_codes": [
+        "AMOUNT",
+        "SOURCE_BALANCE",
+        "DESTINATION_BALANCE"
+      ]
+    }
+  ]
+}

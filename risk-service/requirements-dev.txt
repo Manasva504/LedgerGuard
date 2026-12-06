@@ -1,0 +1,13 @@
+# The test tools, on top of requirements.txt. Install:
+#   python -m pip install -r requirements-dev.txt
+# httpx2 is Pydantic's continuation of httpx (github.com/pydantic/httpx2). Starlette's TestClient is built on it
+# and warns that using plain httpx with the TestClient is deprecated.
+-r requirements.txt
+colorama==0.4.6 ; sys_platform == "win32"
+httpcore2==2.18.0
+httpx2==2.18.0
+iniconfig==2.3.1
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+truststore==0.10.5

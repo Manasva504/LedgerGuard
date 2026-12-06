@@ -1,5 +1,5 @@
-# Runs the test suite on every push and every pull request.
-# The job runs on Linux: Testcontainers needs Linux containers, which Windows runners cannot run.
+# Runs the test suites on every push and every pull request: the Java app, and the Python risk service.
+# The jobs run on Linux: Testcontainers needs Linux containers, which Windows runners cannot run.
 # No secrets or extra permissions are needed.
 name: CI
 
@@ -31,3 +31,26 @@ jobs:
 
       - name: Run tests
         run: ./mvnw --batch-mode --no-transfer-progress test
+
+  risk-service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: risk-service
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: risk-service/requirements*.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      # Needs no dataset: PaySim is never in the repository. Training is tested on a small synthetic CSV,
+      # the API on the committed model; the tests marked `dataset` are skipped.
+      - name: Run tests
+        run: python -m pytest
