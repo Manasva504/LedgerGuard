@@ -1,15 +1,19 @@
 package com.ledgerguard.payments;
 
-/** What to do with a payment, decided before any money moves (D6). */
-public record PaymentDecision(PaymentStatus status, DeclineReason declineReason) {
+import com.ledgerguard.risk.RiskDecision;
 
-    public static final PaymentDecision POST = new PaymentDecision(PaymentStatus.POSTED, null);
+/** What to do with a payment, decided before any money moves (D6), and the risk decision behind it. */
+public record PaymentDecision(PaymentStatus status, DeclineReason declineReason, RiskDecision risk) {
 
-    public static PaymentDecision decline(DeclineReason reason) {
-        return new PaymentDecision(PaymentStatus.DECLINED, reason);
-    }
+    public static final PaymentDecision INSUFFICIENT_FUNDS =
+            new PaymentDecision(PaymentStatus.DECLINED, DeclineReason.INSUFFICIENT_FUNDS, null);
 
-    public boolean posts() {
-        return status == PaymentStatus.POSTED;
+    /** The band decides: ALLOW posts, REVIEW holds the money in SUSPENSE, DECLINE declines. */
+    public static PaymentDecision of(RiskDecision risk) {
+        return switch (risk.band()) {
+            case ALLOW -> new PaymentDecision(PaymentStatus.POSTED, null, risk);
+            case REVIEW -> new PaymentDecision(PaymentStatus.REVIEW, null, risk);
+            case DECLINE -> new PaymentDecision(PaymentStatus.DECLINED, DeclineReason.RISK_DECLINED, risk);
+        };
     }
 }

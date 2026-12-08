@@ -115,10 +115,15 @@ class ReconciliationTest extends IntegrationTestBase {
     }
 
     private long insertPayment(long from, long to, long amount, String status, String reason, Long entry) {
+        // From V4, a scored payment records its risk decision: POSTED rows get a fallback ALLOW.
+        boolean scored = "POSTED".equals(status);
         return jdbc.sql("INSERT INTO payments (from_account_id, to_account_id, amount_paise, status, decline_reason,"
-                        + " journal_entry_id) VALUES (:f, :t, :a, :s, :r, :e) RETURNING id")
+                        + " journal_entry_id, decided_by, risk_band, risk_reason_codes, fallback_reason)"
+                        + " VALUES (:f, :t, :a, :s, :r, :e, :d, :b, CAST(:c AS jsonb), :fr) RETURNING id")
                 .param("f", from).param("t", to).param("a", amount).param("s", status).param("r", reason)
                 .param("e", entry)
+                .param("d", scored ? "FALLBACK" : null).param("b", scored ? "ALLOW" : null)
+                .param("c", scored ? "[]" : null).param("fr", scored ? "TIMEOUT" : null)
                 .query(Long.class).single();
     }
 
@@ -222,5 +227,52 @@ class ReconciliationTest extends IntegrationTestBase {
                 .jsonPath("$.paymentProblems").isEmpty()
                 .jsonPath("$.paymentsChecked").isNumber()
                 .jsonPath("$.checkedAt").isNotEmpty();
+    }
+
+    @Test
+    void reportsSuspenseNotMatchingThePaymentsInReview() {
+        long suspense = ledger.suspenseAccountId();
+        long funding = ledger.fundingAccountId();
+
+        inRolledBackTransaction(ignored -> {
+            // Money put into SUSPENSE without a payment in REVIEW: balanced, but SUSPENSE no longer matches.
+            long entry = jdbc.sql("INSERT INTO journal_entries (kind) VALUES ('TRANSFER') RETURNING id")
+                    .query(Long.class).single();
+            jdbc.sql("INSERT INTO postings (journal_entry_id, account_id, amount_paise) VALUES (:e, :f, -500), (:e, :s, 500)")
+                    .param("e", entry).param("f", funding).param("s", suspense).update();
+            jdbc.sql("UPDATE accounts SET balance_paise = balance_paise + CASE WHEN id = :s THEN 500 ELSE -500 END"
+                    + " WHERE id IN (:s, :f)").param("s", suspense).param("f", funding).update();
+
+            ReconciliationReport report = reconciliation.reconcile();
+
+            assertThat(report.clean()).isFalse();
+            assertThat(report.suspenseBalancePaise()).isEqualTo(report.reviewTotalPaise() + 500);
+            assertThat(report.balanceMismatches()).isEmpty();
+            assertThat(report.unbalancedEntries()).isEmpty();
+            assertThat(report.totalBalancePaise()).isZero();
+        });
+    }
+
+    @Test
+    void reportsReviewPaymentWhoseHoldEntryDoesNotMatch() {
+        long a = fundedAccount("a", 10_000);
+        long b = newAccount("b").id();
+        long notAHold = ledger.transfer(a, b, 3_000).journalEntryId();
+
+        inRolledBackTransaction(ignored -> {
+            long payment = jdbc.sql("INSERT INTO payments (from_account_id, to_account_id, amount_paise, status,"
+                            + " decided_by, risk_band, risk_reason_codes, fallback_reason, hold_entry_id)"
+                            + " VALUES (:f, :t, 3000, 'REVIEW', 'FALLBACK', 'REVIEW', '[]', 'TIMEOUT', :h) RETURNING id")
+                    .param("f", a).param("t", b).param("h", notAHold).query(Long.class).single();
+            insertKey("reconcile-hold-000001", payment);
+
+            ReconciliationReport report = reconciliation.reconcile();
+
+            assertThat(report.clean()).isFalse();
+            assertThat(report.paymentProblems())
+                    .containsExactly(new PaymentProblem(payment, PaymentProblem.JOURNAL_ENTRY_MISMATCH));
+            // The payment says 3000 is held, but SUSPENSE never received it.
+            assertThat(report.reviewTotalPaise()).isEqualTo(report.suspenseBalancePaise() + 3_000);
+        });
     }
 }

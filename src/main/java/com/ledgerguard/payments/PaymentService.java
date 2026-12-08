@@ -10,7 +10,15 @@ import com.ledgerguard.api.ApiException;
 import com.ledgerguard.api.ErrorCode;
 import com.ledgerguard.ledger.LedgerRefusedException;
 import com.ledgerguard.ledger.LedgerService;
+import com.ledgerguard.ledger.TransferCheck;
 import com.ledgerguard.payments.IdempotencyStore.StoredResponse;
+import com.ledgerguard.risk.FallbackReason;
+import com.ledgerguard.risk.FallbackRules;
+import com.ledgerguard.risk.RiskBand;
+import com.ledgerguard.risk.RiskClient;
+import com.ledgerguard.risk.RiskDecision;
+import com.ledgerguard.risk.RiskFacts;
+import com.ledgerguard.risk.RiskProperties;
 import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -24,16 +32,40 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Creates payments with idempotency keys (D5) and decides them before money moves (D6).
+ * Creates payments with idempotency keys (D5), scored before money moves (D6), with the fallback rules when the
+ * risk service cannot be used (D7), and REVIEW payments held in SUSPENSE (D8).
  *
- * <p>Everything about one new payment happens in ONE database transaction: lock the key, look up what is
- * stored for it, lock both accounts, decide, write the journal entry (if POSTED), the payment and the
- * idempotency record with the exact response body, then COMMIT. A crash at any point before COMMIT leaves
- * nothing behind; after COMMIT, a retry finds the stored response. The transaction is opened with an
- * explicit {@link TransactionTemplate} so that its boundaries are visible here.
+ * <p><b>Scoring happens before locking</b>, so a slow risk service never holds a lock or a database connection:
+ * <ol>
+ *   <li>Look up a stored response for the key, without a lock (a stored response never changes). Found: replay it.
+ *       The risk service is not called.</li>
+ *   <li>Read the facts without a lock, in one statement ({@link PaymentFacts}): both accounts, the receiver's
+ *       POSTED-payment count and the database hour in Asia/Kolkata. An unknown or non-customer account is a 422.</li>
+ *   <li>Score them over HTTP ({@link RiskClient}), outside any transaction. Skipped if step 2 already shows
+ *       insufficient funds.</li>
+ *   <li>In ONE transaction (D5): lock the key; replay if a response is stored by now; lock the accounts in
+ *       ascending ID order (plus SUSPENSE if the band is REVIEW, or on the last attempt); then decide:
+ *       <ul>
+ *         <li>the locked sender balance is below the amount: DECLINED, INSUFFICIENT_FUNDS;</li>
+ *         <li>the locked sender balance, or the hour, differs from what was scored: the score is stale. Roll back
+ *             and start again at step 2. On the last attempt, decide here instead, with the fallback rules on the
+ *             locked values (reason CONTENDED);</li>
+ *         <li>otherwise the band decides. Write the journal entry (ALLOW) or the hold entry (REVIEW), the payment
+ *             and the idempotency record with the exact response body, then COMMIT.</li>
+ *       </ul></li>
+ * </ol>
  *
- * <p>Lock order: the key first, then the accounts in ascending ID order (inside the ledger). Nothing takes
- * a key lock while holding an account lock, so the two kinds of lock cannot deadlock.
+ * <p><b>Why the funds check stays correct.</b> The unlocked read in step 2 never authorises a debit. Money moves
+ * only in step 4, after {@code SELECT ... FOR UPDATE} on every account debited or credited. Every writer of a
+ * balance takes that lock first, so the locked balance is the latest committed one and cannot change before this
+ * transaction commits; the debit is a relative update in the same transaction. A stale step-2 read can therefore
+ * only affect the risk decision, and the version check (sender balance and hour) catches that. The receiver's
+ * balance and count are not re-checked: any state a receiver can reach during the scoring call, it could have
+ * reached before it, so racing it gives a sender nothing. The sender is different: two payments sent at once could
+ * otherwise each be scored against the full balance, and the second would empty the account unscored.
+ *
+ * <p>Lock order: the key first, then the accounts in ascending ID order. Nothing takes a key lock while holding an
+ * account lock, and no HTTP call is made while any lock is held.
  */
 @Service
 public class PaymentService {
@@ -45,38 +77,82 @@ public class PaymentService {
     public record PaymentResult(int status, String body, long paymentId, boolean replayed) {
     }
 
+    /** One attempt's outcome: a result, or "the score was stale, try again". */
+    private record Attempt(PaymentResult result, Payment payment) {
+
+        static final Attempt STALE = new Attempt(null, null);
+    }
+
     private final TransactionTemplate tx;
     private final JdbcClient jdbc;
     private final LedgerService ledger;
-    private final PaymentDecider decider;
+    private final PaymentFacts facts;
+    private final RiskClient risk;
     private final PaymentRepository payments;
     private final IdempotencyStore keys;
     private final JsonMapper json;
     private final PaymentCheckpoints checkpoints;
+    private final PaymentListener listener;
+    private final int maxAttempts;
 
     public PaymentService(PlatformTransactionManager transactionManager, JdbcClient jdbc, LedgerService ledger,
-                          PaymentDecider decider, PaymentRepository payments, IdempotencyStore keys, JsonMapper json,
-                          ObjectProvider<PaymentCheckpoints> checkpoints) {
+                          PaymentFacts facts, RiskClient risk, RiskProperties riskProperties,
+                          PaymentRepository payments, IdempotencyStore keys, JsonMapper json,
+                          ObjectProvider<PaymentCheckpoints> checkpoints, ObjectProvider<PaymentListener> listener) {
         this.tx = new TransactionTemplate(transactionManager);
         this.jdbc = jdbc;
         this.ledger = ledger;
-        this.decider = decider;
+        this.facts = facts;
+        this.risk = risk;
         this.payments = payments;
         this.keys = keys;
         this.json = json;
         this.checkpoints = checkpoints.getIfAvailable(() -> PaymentCheckpoints.NONE);
+        this.listener = listener.getIfAvailable(() -> PaymentListener.NONE);
+        this.maxAttempts = Math.max(1, riskProperties.maxScoringAttempts());
     }
 
     /**
      * Creates the payment, or replays the response stored for {@code key}. Throws ApiException for
-     * IDEMPOTENCY_KEY_REUSED (409), UNKNOWN_ACCOUNT or ACCOUNT_NOT_CUSTOMER (422); in every such case the
-     * transaction rolls back and nothing is stored, so the key stays unused.
+     * IDEMPOTENCY_KEY_REUSED (409), UNKNOWN_ACCOUNT or ACCOUNT_NOT_CUSTOMER (422); in every such case nothing is
+     * stored, so the key stays unused.
      */
     public PaymentResult create(String key, PaymentRequest request) {
+        long started = System.nanoTime();
         byte[] requestHash = request.hash();
-        PaymentResult result = tx.execute(status -> createInTransaction(key, requestHash, request));
-        if (!result.replayed()) {
+
+        Optional<StoredResponse> stored = keys.find(key);
+        if (stored.isPresent()) {
+            PaymentResult replayed = replay(key, requestHash, stored.get());
+            listener.replayed();
+            return replayed;
+        }
+
+        Attempt attempt = Attempt.STALE;
+        for (int n = 1; attempt == Attempt.STALE; n++) {
+            PaymentFacts.Facts read = facts.read(request.fromAccountId(), request.toAccountId());
+            if (read.refusal() != null) {
+                rejectIfRequestError(request, read.refusal());
+            }
+            RiskDecision decision = read.affordable(request.amountPaise())
+                    ? risk.assess(read.toRiskFacts(request.amountPaise()))
+                    : null;
+            boolean last = n >= maxAttempts;
+            attempt = tx.execute(status -> {
+                Attempt a = attemptInTransaction(key, requestHash, request, read, decision, last);
+                if (a == Attempt.STALE) {
+                    status.setRollbackOnly();
+                }
+                return a;
+            });
+        }
+
+        PaymentResult result = attempt.result();
+        if (result.replayed()) {
+            listener.replayed();
+        } else {
             checkpoints.reached(COMMITTED);
+            listener.created(attempt.payment(), System.nanoTime() - started);
         }
         return result;
     }
@@ -85,29 +161,57 @@ public class PaymentService {
         return payments.find(id);
     }
 
-    private PaymentResult createInTransaction(String key, byte[] requestHash, PaymentRequest request) {
+    private Attempt attemptInTransaction(String key, byte[] requestHash, PaymentRequest request,
+                                         PaymentFacts.Facts scored, RiskDecision decision, boolean last) {
         jdbc.sql("SET LOCAL lock_timeout = '" + LOCK_TIMEOUT + "'").update();
 
         keys.lock(key);
         Optional<StoredResponse> stored = keys.find(key);
         if (stored.isPresent()) {
-            return replay(key, requestHash, stored.get());
+            return new Attempt(replay(key, requestHash, stored.get()), null);
         }
 
-        Optional<LedgerRefusedException> ledgerCheck =
-                ledger.checkTransfer(request.fromAccountId(), request.toAccountId(), request.amountPaise());
-        ledgerCheck.ifPresent(refusal -> rejectIfRequestError(request, refusal));
-        PaymentDecision decision = decider.decide(request, ledgerCheck);
+        boolean lockSuspense = last || (decision != null && decision.band() == RiskBand.REVIEW);
+        TransferCheck check = ledger.checkTransfer(request.fromAccountId(), request.toAccountId(),
+                request.amountPaise(), lockSuspense);
+        check.refusal().ifPresent(refusal -> rejectIfRequestError(request, refusal));
+
+        PaymentDecision paymentDecision;
+        if (check.refusal().isPresent()) {  // only INSUFFICIENT_FUNDS reaches here
+            paymentDecision = PaymentDecision.INSUFFICIENT_FUNDS;
+        } else {
+            int hourNow = facts.hourNow();
+            boolean fresh = decision != null
+                    && check.fromBalancePaise() == scored.fromBalancePaise()
+                    && hourNow == scored.hourOfDay();
+            if (fresh) {
+                paymentDecision = PaymentDecision.of(decision);
+            } else if (last) {
+                RiskFacts locked = new RiskFacts(request.amountPaise(), check.fromBalancePaise(),
+                        check.toBalancePaise(), hourNow, facts.postedPaymentsInto(request.toAccountId()));
+                paymentDecision = PaymentDecision.of(FallbackRules.decide(locked, FallbackReason.CONTENDED,
+                        "the sender's balance or the hour changed between scoring and locking on " + maxAttempts
+                                + " attempts; decided under the lock"));
+            } else {
+                return Attempt.STALE;
+            }
+        }
         checkpoints.reached(DECIDED);
 
         Long journalEntryId = null;
-        if (decision.posts()) {
-            journalEntryId = ledger.transfer(request.fromAccountId(), request.toAccountId(), request.amountPaise())
+        Long holdEntryId = null;
+        switch (paymentDecision.status()) {
+            case POSTED -> journalEntryId = ledger.transfer(request.fromAccountId(), request.toAccountId(),
+                    request.amountPaise()).journalEntryId();
+            case REVIEW -> holdEntryId = ledger.holdForReview(request.fromAccountId(), request.amountPaise())
                     .journalEntryId();
+            case DECLINED -> {
+                // no money moves
+            }
         }
         checkpoints.reached(LEDGER_WRITTEN);
 
-        Payment payment = payments.insert(request, decision, journalEntryId);
+        Payment payment = payments.insert(request, paymentDecision, journalEntryId, holdEntryId);
         checkpoints.reached(PAYMENT_WRITTEN);
 
         int status = HttpStatus.CREATED.value();
@@ -115,7 +219,7 @@ public class PaymentService {
         keys.save(key, requestHash, payment.id(), status, body);
         checkpoints.reached(KEY_SAVED);
 
-        return new PaymentResult(status, body, payment.id(), false);
+        return new Attempt(new PaymentResult(status, body, payment.id(), false), payment);
     }
 
     /** Same key: the same request gets the stored response; a different request is refused. */

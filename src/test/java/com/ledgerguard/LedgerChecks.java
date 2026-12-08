@@ -37,14 +37,46 @@ public final class LedgerChecks {
                 """);
         long postedNotMatchingEntry = count(jdbc, """
                 SELECT p.id FROM payments p
-                 WHERE p.status = 'POSTED'
+                 WHERE p.status = 'POSTED' AND p.hold_entry_id IS NULL
                    AND (SELECT COUNT(*) FROM postings po WHERE po.journal_entry_id = p.journal_entry_id) <> 2
-                    OR p.status = 'POSTED'
+                    OR p.status = 'POSTED' AND p.hold_entry_id IS NULL
                    AND (SELECT COUNT(*) FROM postings po
                          WHERE po.journal_entry_id = p.journal_entry_id
                            AND ((po.account_id = p.from_account_id AND po.amount_paise = -p.amount_paise)
                              OR (po.account_id = p.to_account_id AND po.amount_paise = p.amount_paise))) <> 2
                 """);
+        // Reviewed payments (D8): the hold moved sender -> SUSPENSE; then a release SUSPENSE -> receiver (POSTED)
+        // or a return SUSPENSE -> sender (DECLINED). Each entry: exactly those two postings.
+        long suspense = jdbc.sql("SELECT id FROM accounts WHERE type = 'SYSTEM' AND name = 'SUSPENSE'")
+                .query(Long.class).single();
+        long reviewEntriesNotMatching = jdbc.sql("""
+                SELECT COUNT(*) FROM payments p
+                 WHERE p.hold_entry_id IS NOT NULL AND NOT (
+                       (SELECT COUNT(*) FROM postings WHERE journal_entry_id = p.hold_entry_id) = 2
+                   AND EXISTS (SELECT 1 FROM postings WHERE journal_entry_id = p.hold_entry_id
+                                  AND account_id = p.from_account_id AND amount_paise = -p.amount_paise)
+                   AND EXISTS (SELECT 1 FROM postings WHERE journal_entry_id = p.hold_entry_id
+                                  AND account_id = :suspense AND amount_paise = p.amount_paise)
+                   AND CASE p.status
+                       WHEN 'REVIEW' THEN p.journal_entry_id IS NULL AND p.return_entry_id IS NULL
+                       WHEN 'POSTED' THEN p.return_entry_id IS NULL
+                            AND (SELECT COUNT(*) FROM postings WHERE journal_entry_id = p.journal_entry_id) = 2
+                            AND EXISTS (SELECT 1 FROM postings WHERE journal_entry_id = p.journal_entry_id
+                                           AND account_id = :suspense AND amount_paise = -p.amount_paise)
+                            AND EXISTS (SELECT 1 FROM postings WHERE journal_entry_id = p.journal_entry_id
+                                           AND account_id = p.to_account_id AND amount_paise = p.amount_paise)
+                       ELSE p.journal_entry_id IS NULL
+                            AND (SELECT COUNT(*) FROM postings WHERE journal_entry_id = p.return_entry_id) = 2
+                            AND EXISTS (SELECT 1 FROM postings WHERE journal_entry_id = p.return_entry_id
+                                           AND account_id = :suspense AND amount_paise = -p.amount_paise)
+                            AND EXISTS (SELECT 1 FROM postings WHERE journal_entry_id = p.return_entry_id
+                                           AND account_id = p.from_account_id AND amount_paise = p.amount_paise)
+                       END)
+                """).param("suspense", suspense).query(Long.class).single();
+        BigDecimal suspenseBalance = jdbc.sql("SELECT balance_paise FROM accounts WHERE id = :id")
+                .param("id", suspense).query(BigDecimal.class).single();
+        BigDecimal inReview = jdbc.sql("SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE status = 'REVIEW'")
+                .query(BigDecimal.class).single();
         long declinedWithEntry = count(jdbc,
                 "SELECT id FROM payments WHERE status = 'DECLINED' AND journal_entry_id IS NOT NULL");
 
@@ -56,6 +88,9 @@ public final class LedgerChecks {
         assertThat(paymentsWithoutKey).as("payments without an idempotency record").isZero();
         assertThat(postedNotMatchingEntry).as("POSTED payments whose entry does not match").isZero();
         assertThat(declinedWithEntry).as("DECLINED payments with a journal entry").isZero();
+        assertThat(reviewEntriesNotMatching).as("reviewed payments whose hold/release/return entries do not match")
+                .isZero();
+        assertThat(suspenseBalance).as("SUSPENSE balance = total of payments in REVIEW").isEqualByComparingTo(inReview);
     }
 
     private static long count(JdbcClient jdbc, String select) {
@@ -99,6 +134,11 @@ public final class LedgerChecks {
     public static long entriesTouching(JdbcClient jdbc, long accountId) {
         return jdbc.sql("SELECT COUNT(DISTINCT journal_entry_id) FROM postings WHERE account_id = :id")
                 .param("id", accountId).query(Long.class).single();
+    }
+
+    public static long suspenseBalance(JdbcClient jdbc) {
+        return jdbc.sql("SELECT balance_paise FROM accounts WHERE type = 'SYSTEM' AND name = 'SUSPENSE'")
+                .query(Long.class).single();
     }
 
     public static long balance(JdbcClient jdbc, long accountId) {

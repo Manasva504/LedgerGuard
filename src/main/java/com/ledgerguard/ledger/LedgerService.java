@@ -12,6 +12,7 @@ import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeSet;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -33,6 +34,12 @@ public class LedgerService {
     public static final String FUNDING_ACCOUNT_NAME = "FUNDING";
 
     /**
+     * The SYSTEM account that holds the money of payments in REVIEW until an analyst decides (D8). Seeded by
+     * V4__risk_scoring.sql. Its balance never goes negative and always equals the total of payments in REVIEW.
+     */
+    public static final String SUSPENSE_ACCOUNT_NAME = "SUSPENSE";
+
+    /**
      * The largest amount one funding, transfer or payment may move: 1 000 crore rupees (10^12 paise).
      * It keeps the FUNDING account's balance, which only ever decreases, millions of operations away
      * from overflowing BIGINT.
@@ -42,6 +49,9 @@ public class LedgerService {
     private static final String ACCOUNT_COLUMNS = "id, name, type, currency, balance_paise, created_at";
 
     private final JdbcClient jdbc;
+
+    /** SUSPENSE's ID, looked up once: system accounts are never deleted or renamed. */
+    private volatile Long suspenseId;
 
     public LedgerService(JdbcClient jdbc) {
         this.jdbc = jdbc;
@@ -83,6 +93,19 @@ public class LedgerService {
                 .single();
     }
 
+    /** The ID of the SUSPENSE account. */
+    public long suspenseAccountId() {
+        Long id = suspenseId;
+        if (id == null) {
+            id = jdbc.sql("SELECT id FROM accounts WHERE type = 'SYSTEM' AND name = :name")
+                    .param("name", SUSPENSE_ACCOUNT_NAME)
+                    .query(Long.class)
+                    .single();
+            suspenseId = id;
+        }
+        return id;
+    }
+
     /**
      * Moves money into a customer account from the FUNDING account, which may go negative.
      * This is the only way money enters the ledger.
@@ -117,18 +140,57 @@ public class LedgerService {
     }
 
     /**
-     * Locks both accounts, in the same order as {@link #transfer}, and reports whether that transfer
-     * would be refused, without throwing and without writing anything. Empty means it would succeed.
+     * Locks both accounts, in the same order as {@link #transfer}, and reports whether that transfer would be
+     * refused, with both locked balances, without throwing and without writing anything.
      *
-     * <p>It must run inside a transaction that the caller owns (MANDATORY): the locks it takes are what
-     * keep the answer true until that transaction commits, so a {@code transfer} with the same arguments
-     * later in the same transaction cannot be refused. Returning instead of throwing matters here: an
-     * exception leaving a method that joined the caller's transaction would mark the whole transaction
+     * <p>It must run inside a transaction that the caller owns (MANDATORY): the locks it takes are what keep
+     * the answer true until that transaction commits, so a {@code transfer} or {@code holdForReview} with the
+     * same arguments later in the same transaction cannot be refused. Returning instead of throwing matters
+     * here: an exception leaving a method that joined the caller's transaction would mark the whole transaction
      * rollback-only, and the caller could no longer commit a decision such as a declined payment.
+     *
+     * @param lockSuspense also lock the SUSPENSE account, in the same ascending-ID order, so that the caller may
+     *                     then hold the payment for review. Locking SUSPENSE after the two customer accounts
+     *                     instead could deadlock against an analyst's approval, which locks SUSPENSE first
+     *                     whenever its ID is the lower one.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Optional<LedgerRefusedException> checkTransfer(long fromAccountId, long toAccountId, long amountPaise) {
-        return Optional.ofNullable(assess(fromAccountId, toAccountId, amountPaise).refusal());
+    public TransferCheck checkTransfer(long fromAccountId, long toAccountId, long amountPaise, boolean lockSuspense) {
+        Assessment assessment = assess(fromAccountId, toAccountId, amountPaise, lockSuspense);
+        if (assessment.from() == null) {
+            return new TransferCheck(Optional.of(assessment.refusal()), 0, 0);
+        }
+        return new TransferCheck(Optional.ofNullable(assessment.refusal()), assessment.from().balancePaise(),
+                assessment.to().balancePaise());
+    }
+
+    /**
+     * Holds a payment for review (D8): moves the amount from the customer account into SUSPENSE, as one
+     * REVIEW_HOLD journal entry. Refuses, changing nothing, if the customer account cannot cover it.
+     */
+    @Transactional
+    public TransferResult holdForReview(long fromAccountId, long amountPaise) {
+        requirePositive(amountPaise);
+        long suspense = suspenseAccountId();
+        Map<Long, LockedAccount> locked = lockInAscendingIdOrder(fromAccountId, suspense);
+        LockedAccount from = requireCustomer(locked.get(fromAccountId));
+        if (from.balancePaise() < amountPaise) {
+            throw new LedgerRefusedException(INSUFFICIENT_FUNDS, from.id(),
+                    "account " + from.id() + " holds " + from.balancePaise() + " paise, needs " + amountPaise);
+        }
+        return post("REVIEW_HOLD", from, locked.get(suspense), amountPaise);
+    }
+
+    /** An approved review (D8): moves the amount out of SUSPENSE to the receiver, as one REVIEW_RELEASE entry. */
+    @Transactional
+    public TransferResult releaseFromSuspense(long toAccountId, long amountPaise) {
+        return moveOutOfSuspense("REVIEW_RELEASE", toAccountId, amountPaise);
+    }
+
+    /** A declined review (D8): moves the amount out of SUSPENSE back to the sender, as one REVIEW_RETURN entry. */
+    @Transactional
+    public TransferResult returnFromSuspense(long fromAccountId, long amountPaise) {
+        return moveOutOfSuspense("REVIEW_RETURN", fromAccountId, amountPaise);
     }
 
     // --- internals ----------------------------------------------------------------------------
@@ -136,7 +198,7 @@ public class LedgerService {
     private record LockedAccount(long id, AccountType type, long balancePaise) {
     }
 
-    /** Either a refusal, or both locked accounts. */
+    /** A refusal, both locked accounts, or both: an insufficient-funds refusal keeps the locked accounts. */
     private record Assessment(LedgerRefusedException refusal, LockedAccount from, LockedAccount to) {
 
         static Assessment refused(LedgerRefusedException refusal) {
@@ -146,6 +208,10 @@ public class LedgerService {
 
     /** The checks of {@link #transfer}, in order. Locks both accounts unless the request is refused before that. */
     private Assessment assess(long fromAccountId, long toAccountId, long amountPaise) {
+        return assess(fromAccountId, toAccountId, amountPaise, false);
+    }
+
+    private Assessment assess(long fromAccountId, long toAccountId, long amountPaise, boolean lockSuspense) {
         LedgerRefusedException invalidAmount = checkAmount(amountPaise);
         if (invalidAmount != null) {
             return Assessment.refused(invalidAmount);
@@ -155,8 +221,12 @@ public class LedgerService {
                     "cannot transfer from account " + fromAccountId + " to itself"));
         }
 
+        TreeSet<Long> ids = new TreeSet<>(java.util.List.of(fromAccountId, toAccountId));
+        if (lockSuspense) {
+            ids.add(suspenseAccountId());
+        }
         Map<Long, LockedAccount> locked = new HashMap<>();
-        for (long id : ascending(fromAccountId, toAccountId)) {
+        for (long id : ids) {  // ascending
             Optional<LockedAccount> account = tryLockAccount(id);
             if (account.isEmpty()) {
                 return Assessment.refused(unknownAccount(id));
@@ -173,10 +243,23 @@ public class LedgerService {
 
         // The row is locked, so this balance cannot change before we commit.
         if (from.balancePaise() < amountPaise) {
-            return Assessment.refused(new LedgerRefusedException(INSUFFICIENT_FUNDS, from.id(),
-                    "account " + from.id() + " holds " + from.balancePaise() + " paise, needs " + amountPaise));
+            return new Assessment(new LedgerRefusedException(INSUFFICIENT_FUNDS, from.id(),
+                    "account " + from.id() + " holds " + from.balancePaise() + " paise, needs " + amountPaise), from, to);
         }
         return new Assessment(null, from, to);
+    }
+
+    private TransferResult moveOutOfSuspense(String kind, long customerAccountId, long amountPaise) {
+        requirePositive(amountPaise);
+        long suspense = suspenseAccountId();
+        Map<Long, LockedAccount> locked = lockInAscendingIdOrder(suspense, customerAccountId);
+        LockedAccount customer = requireCustomer(locked.get(customerAccountId));
+        LockedAccount held = locked.get(suspense);
+        if (held.balancePaise() < amountPaise) {
+            // Cannot happen while SUSPENSE equals the total in REVIEW; the database would refuse it anyway.
+            throw new IllegalStateException("SUSPENSE holds " + held.balancePaise() + " paise, cannot release " + amountPaise);
+        }
+        return post(kind, held, customer, amountPaise);
     }
 
     /** Locks both accounts, lower ID first. Refuses if either does not exist. */

@@ -47,6 +47,13 @@ class CrashTest {
     private static final long FUNDED = 10_000;
     private static final long PAYMENT = 2_550;      // affordable: POSTED
     private static final long TOO_MUCH = 50_000;    // not affordable: DECLINED
+    private static final long LARGE = 10_000_000;   // ₹1,00,000: fallback-v1 holds it for review
+    private static final long FUNDED_FOR_LARGE = 20_000_000;
+
+    /** What the payment under test should end as. */
+    private enum Outcome {
+        POSTED, DECLINED, REVIEW
+    }
 
     private static PostgreSQLContainer db;
     private static JdbcClient sql;
@@ -69,9 +76,13 @@ class CrashTest {
     }
 
     private static Accounts createFundedAccounts(ApiClient api) {
+        return createFundedAccounts(api, FUNDED);
+    }
+
+    private static Accounts createFundedAccounts(ApiClient api, long funded) {
         long from = api.post("/accounts", "{\"name\":\"crash-from\"}").id();
         long to = api.post("/accounts", "{\"name\":\"crash-to\"}").id();
-        assertThat(api.post("/accounts/" + from + "/fund", "{\"amountPaise\":" + FUNDED + "}").status()).isEqualTo(200);
+        assertThat(api.post("/accounts/" + from + "/fund", "{\"amountPaise\":" + funded + "}").status()).isEqualTo(200);
         return new Accounts(from, to);
     }
 
@@ -109,19 +120,25 @@ class CrashTest {
     /**
      * Kills the app at {@code checkpoint} during a payment of {@code amount}, restarts and retries.
      *
-     * @param posts whether the payment is affordable, so POSTED rather than DECLINED
+     * <p>The crash app's risk service URL points at a closed port, so fallback-v1 decides: an affordable
+     * everyday amount is POSTED, an unaffordable one DECLINED, and {@link #LARGE} is held in SUSPENSE for
+     * review. A held payment moves money too (sender to SUSPENSE), so it must also move exactly once.
      */
-    private void killAtCheckpointThenRetry(Checkpoint checkpoint, long amount, boolean posts) throws Exception {
+    private void killAtCheckpointThenRetry(Checkpoint checkpoint, long funded, long amount, Outcome outcome)
+            throws Exception {
         String key = newKey();
         Accounts accounts;
         LedgerChecks.Snapshot before;
+        long suspenseBefore;
         boolean committed = checkpoint == Checkpoint.COMMITTED;
+        boolean movesMoney = outcome != Outcome.DECLINED;
 
         // 1. Pause the payment at the checkpoint, then kill the process.
         try (AppProcess app = AppProcess.start("crash-" + checkpoint, db, checkpoint)) {
             ApiClient api = new ApiClient(app.baseUrl());
-            accounts = createFundedAccounts(api);
+            accounts = createFundedAccounts(api, funded);
             before = LedgerChecks.snapshot(sql);
+            suspenseBefore = LedgerChecks.suspenseBalance(sql);
 
             CompletableFuture<HttpResponse<String>> inFlight =
                     api.postAsync("/payments", paymentBody(accounts.from(), accounts.to(), amount), key);
@@ -142,7 +159,7 @@ class CrashTest {
         if (committed) {
             assertThat(keyRecords(sql, key)).isEqualTo(1);
             assertThat(afterCrash.payments()).isEqualTo(before.payments() + 1);
-            assertThat(afterCrash.journalEntries()).isEqualTo(before.journalEntries() + (posts ? 1 : 0));
+            assertThat(afterCrash.journalEntries()).isEqualTo(before.journalEntries() + (movesMoney ? 1 : 0));
         } else {
             assertThat(afterCrash).as("nothing of the uncommitted payment survives").isEqualTo(before);
             assertThat(keyRecords(sql, key)).isZero();
@@ -156,7 +173,7 @@ class CrashTest {
             Response retry = api.post("/payments", paymentBody(accounts.from(), accounts.to(), amount), key);
 
             assertThat(retry.status()).as("retry: %s", retry.body()).isEqualTo(201);
-            assertThat(retry.json().get("status").asString()).isEqualTo(posts ? "POSTED" : "DECLINED");
+            assertThat(retry.json().get("status").asString()).isEqualTo(outcome.name());
             assertThat(retry.header("Idempotent-Replayed"))
                     .as("replayed only if the first attempt committed").isEqualTo(committed ? "true" : null);
             assertThat(api.get("/payments/" + retry.id()).body()).isEqualTo(retry.body());
@@ -169,11 +186,17 @@ class CrashTest {
             // Money moved exactly once (or not at all for a decline), one payment, one key record.
             assertThat(paymentsFrom(sql, accounts.from())).as("payments").isEqualTo(1);
             assertThat(keyRecords(sql, key)).isEqualTo(1);
-            assertThat(balance(sql, accounts.from())).isEqualTo(posts ? FUNDED - amount : FUNDED);
-            assertThat(balance(sql, accounts.to())).isEqualTo(posts ? amount : 0);
-            assertThat(entriesTouching(sql, accounts.to())).isEqualTo(posts ? 1 : 0);
+            assertThat(balance(sql, accounts.from())).isEqualTo(movesMoney ? funded - amount : funded);
+            assertThat(balance(sql, accounts.to())).isEqualTo(outcome == Outcome.POSTED ? amount : 0);
+            assertThat(entriesTouching(sql, accounts.to())).isEqualTo(outcome == Outcome.POSTED ? 1 : 0);
+            assertThat(LedgerChecks.suspenseBalance(sql) - suspenseBefore)
+                    .as("held in SUSPENSE exactly once").isEqualTo(outcome == Outcome.REVIEW ? amount : 0);
+            if (outcome == Outcome.REVIEW) {
+                assertThat(retry.json().get("risk").get("decidedBy").asString()).isEqualTo("FALLBACK");
+                assertThat(retry.json().get("review").get("outcome").asString()).isEqualTo("PENDING");
+            }
             LedgerChecks.Snapshot end = LedgerChecks.snapshot(sql);
-            assertThat(end.journalEntries()).isEqualTo(before.journalEntries() + (posts ? 1 : 0));
+            assertThat(end.journalEntries()).isEqualTo(before.journalEntries() + (movesMoney ? 1 : 0));
             assertThat(end.payments()).isEqualTo(before.payments() + 1);
 
             assertReconciliationClean(api);
@@ -184,13 +207,19 @@ class CrashTest {
     @ParameterizedTest(name = "POSTED payment, killed at {0}")
     @EnumSource(Checkpoint.class)
     void postedPayment_killedAtCheckpoint_restart_retryPaysExactlyOnce(Checkpoint checkpoint) throws Exception {
-        killAtCheckpointThenRetry(checkpoint, PAYMENT, true);
+        killAtCheckpointThenRetry(checkpoint, FUNDED, PAYMENT, Outcome.POSTED);
     }
 
     @ParameterizedTest(name = "DECLINED payment, killed at {0}")
     @EnumSource(value = Checkpoint.class, names = {"PAYMENT_WRITTEN", "COMMITTED"})
     void declinedPayment_killedAtCheckpoint_restart_retryStillDeclined(Checkpoint checkpoint) throws Exception {
-        killAtCheckpointThenRetry(checkpoint, TOO_MUCH, false);
+        killAtCheckpointThenRetry(checkpoint, FUNDED, TOO_MUCH, Outcome.DECLINED);
+    }
+
+    @ParameterizedTest(name = "REVIEW hold, killed at {0}")
+    @EnumSource(value = Checkpoint.class, names = {"KEY_SAVED", "COMMITTED"})
+    void reviewHold_killedAtCheckpoint_restart_retryHoldsExactlyOnce(Checkpoint checkpoint) throws Exception {
+        killAtCheckpointThenRetry(checkpoint, FUNDED_FOR_LARGE, LARGE, Outcome.REVIEW);
     }
 
     /**

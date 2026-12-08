@@ -35,10 +35,15 @@ class PaymentDatabaseConstraintsTest extends IntegrationTestBase {
 
     private static long insertPayment(JdbcClient sql, long from, long to, long amount, String status, String reason,
                                       Long entry) {
+        // From V4, a scored payment records its risk decision: POSTED rows get a fallback ALLOW.
+        boolean scored = "POSTED".equals(status);
         return sql.sql("INSERT INTO payments (from_account_id, to_account_id, amount_paise, status, decline_reason,"
-                        + " journal_entry_id) VALUES (:f, :t, :a, :s, :r, :e) RETURNING id")
+                        + " journal_entry_id, decided_by, risk_band, risk_reason_codes, fallback_reason)"
+                        + " VALUES (:f, :t, :a, :s, :r, :e, :d, :b, CAST(:c AS jsonb), :fr) RETURNING id")
                 .param("f", from).param("t", to).param("a", amount).param("s", status).param("r", reason)
                 .param("e", entry)
+                .param("d", scored ? "FALLBACK" : null).param("b", scored ? "ALLOW" : null)
+                .param("c", scored ? "[]" : null).param("fr", scored ? "TIMEOUT" : null)
                 .query(Long.class).single();
     }
 
@@ -76,7 +81,11 @@ class PaymentDatabaseConstraintsTest extends IntegrationTestBase {
     void statusAndReasonValues() {
         long a = newAccount("a").id();
         long b = newAccount("b").id();
-        assertRejected("payments_status_check", sql -> insertPayment(sql, a, b, 100, "REVIEW", null, null));
+        // An unknown status breaks payments_status_check and payments_band_outcome (V4); PostgreSQL tests CHECK
+        // constraints in name order, so it reports the second one.
+        assertRejected("payments_band_outcome", sql -> insertPayment(sql, a, b, 100, "HELD", null, null));
+        assertThat(jdbc.sql("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'payments_status_check'")
+                .query(String.class).single()).contains("'POSTED'", "'DECLINED'", "'REVIEW'").doesNotContain("HELD");
         assertRejected("payments_decline_reason_check", sql -> insertPayment(sql, a, b, 100, "DECLINED", "FRAUD", null));
     }
 
@@ -178,10 +187,11 @@ class PaymentDatabaseConstraintsTest extends IntegrationTestBase {
     }
 
     @Test
-    void paymentsAreAppendOnly_andStoredResponsesNeverChange() {
+    void decidedPaymentsNeverChange_andStoredResponsesNeverChange() {
         long a = newAccount("a").id();
         long b = newAccount("b").id();
-        assertRejected("payments is append-only: UPDATE", sql -> {
+        // From V4 only REVIEW -> POSTED/DECLINED is allowed (PaymentTransitionDatabaseTest); a decided payment is final.
+        assertRejected("DECLINED -> DECLINED is not allowed", sql -> {
             long p = insertDeclined(sql, a, b);
             sql.sql("UPDATE payments SET amount_paise = 1 WHERE id = :p").param("p", p).update();
         });

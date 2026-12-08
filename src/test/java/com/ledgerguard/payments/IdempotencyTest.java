@@ -6,6 +6,7 @@ import static com.ledgerguard.ApiClient.paymentBody;
 import static com.ledgerguard.LedgerChecks.entriesTouching;
 import static com.ledgerguard.LedgerChecks.keyRecords;
 import static com.ledgerguard.LedgerChecks.paymentsFrom;
+import static com.ledgerguard.LedgerChecks.suspenseBalance;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ledgerguard.ApiClient.Response;
@@ -24,6 +25,7 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Idempotency-Key rules (D5), over real HTTP. Payment counts are taken per source account (every test uses
@@ -277,9 +279,10 @@ class IdempotencyTest extends IntegrationTestBase {
 
     @Test
     @Timeout(60)
-    void distinctKeys_overdraftRace_exactlyTheAffordablePaymentsPost() throws Exception {
+    void distinctKeys_overdraftRace_neverOverdraws_exactlyTheAffordablePaymentsMoveMoney() throws Exception {
         long a = fundedAccount("a", 10_000);
         long b = newAccount("b").id();
+        long suspenseBefore = suspenseBalance(jdbc);
 
         List<Callable<Response>> requests = new ArrayList<>();
         for (int i = 0; i < THREADS; i++) {
@@ -289,12 +292,27 @@ class IdempotencyTest extends IntegrationTestBase {
         List<Response> responses = concurrently(requests);
 
         assertThat(statusCounts(responses)).isEqualTo(Map.of(201, (long) THREADS));
-        Map<String, Long> byStatus = responses.stream()
-                .collect(Collectors.groupingBy(r -> r.json().get("status").asString(), Collectors.counting()));
-        assertThat(byStatus).isEqualTo(Map.of("POSTED", 10L, "DECLINED", 40L));
+        List<JsonNode> bodies = responses.stream().map(Response::json).toList();
+        long declined = bodies.stream().filter(p -> p.get("status").asString().equals("DECLINED")).count();
+        List<JsonNode> posted = bodies.stream().filter(p -> p.get("status").asString().equals("POSTED")).toList();
+        List<JsonNode> held = bodies.stream().filter(p -> p.get("status").asString().equals("REVIEW")).toList();
+        // 10 payments are affordable, and exactly those move money. 50 payments from one sender at once keep
+        // changing its balance between scoring and locking, so some are decided under the lock by the fallback
+        // rules (CONTENDED, M4). The payment that empties the account then goes to REVIEW (MOST_OF_BALANCE)
+        // instead of POSTED: its money is held in SUSPENSE.
+        assertThat(declined).isEqualTo(40);
+        assertThat(bodies.stream().filter(p -> p.get("status").asString().equals("DECLINED")))
+                .allMatch(p -> p.get("declineReason").asString().equals("INSUFFICIENT_FUNDS"));
+        assertThat(posted.size() + held.size()).isEqualTo(10);
+        assertThat(held).allMatch(p -> p.get("risk").get("fallbackReason").asString().equals("CONTENDED"));
         assertThat(ledger.getBalance(a)).isZero();
-        assertThat(ledger.getBalance(b)).isEqualTo(10_000);
+        assertThat(ledger.getBalance(b)).isEqualTo(1_000L * posted.size());
+        assertThat(suspenseBalance(jdbc) - suspenseBefore).isEqualTo(1_000L * held.size());
         assertThat(paymentsFrom(jdbc, a)).isEqualTo(THREADS);
-        assertThat(entriesTouching(jdbc, b)).isEqualTo(10);
+        assertThat(entriesTouching(jdbc, b)).isEqualTo(posted.size());
+        long contended = bodies.stream().filter(p -> p.get("risk") != null && !p.get("risk").isNull()
+                && "CONTENDED".equals(p.get("risk").path("fallbackReason").asString(null))).count();
+        System.out.printf("overdraft race: %d POSTED, %d REVIEW, %d DECLINED; %d decided under the lock (CONTENDED)%n",
+                posted.size(), held.size(), declined, contended);
     }
 }

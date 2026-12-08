@@ -19,6 +19,8 @@ public enum ErrorCode {
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE),
     UNKNOWN_ACCOUNT(HttpStatus.UNPROCESSABLE_CONTENT),
     ACCOUNT_NOT_CUSTOMER(HttpStatus.UNPROCESSABLE_CONTENT),
+    /** An analyst tried to approve or decline a payment that is not (or no longer) in REVIEW. */
+    PAYMENT_NOT_IN_REVIEW(HttpStatus.CONFLICT),
     RETRY_LATER(HttpStatus.SERVICE_UNAVAILABLE),
     DATABASE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR);

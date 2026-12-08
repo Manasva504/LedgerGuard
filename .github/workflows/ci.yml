@@ -14,8 +14,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The crash tests start the application as a separate JVM about 20 times.
-    timeout-minutes: 20
+    # The crash tests start the application as a separate JVM about 20 times; RealRiskServiceTest starts the
+    # Python risk service twice.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
@@ -24,6 +25,20 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+
+      # RealRiskServiceTest runs the real risk service from risk-service/.venv, as on a developer's machine.
+      # Without it the test fails (it never skips).
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: risk-service/requirements.txt
+
+      - name: Create the risk service's environment
+        working-directory: risk-service
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
 
       # Same first step as the README. It also fails the build if docker-compose.yml is broken.
       - name: Start the development database

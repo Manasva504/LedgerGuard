@@ -1,0 +1,35 @@
+{
+  "generatedBy": "bench/run.ps1",
+  "scenarios": [
+    {
+      "scenario": "scoring on",
+      "at": "2026-12-08T06:59:57.848494900Z",
+      "clients": 16,
+      "warmupSeconds": 5,
+      "measuredSeconds": 30,
+      "payments": 5669,
+      "paymentsPerSecond": 189.0,
+      "latencyMs": {"p50": 72.18, "p95": 164.98, "p99": 221.39, "max": 312.53},
+      "outcomes": {"POSTED MODEL": 5669},
+      "non201": 0,
+      "topUpErrors": 0,
+      "reconciliationClean": true,
+      "machine": {"os": "Windows 11", "cpus": 16, "java": "25.0.5.1"}
+    },
+    {
+      "scenario": "risk service down",
+      "at": "2026-12-08T07:00:35.942382Z",
+      "clients": 16,
+      "warmupSeconds": 5,
+      "measuredSeconds": 30,
+      "payments": 15787,
+      "paymentsPerSecond": 526.2,
+      "latencyMs": {"p50": 28.22, "p95": 50.11, "p99": 64.42, "max": 102.26},
+      "outcomes": {"POSTED FALLBACK CIRCUIT_OPEN": 15784, "POSTED FALLBACK UNAVAILABLE": 3},
+      "non201": 0,
+      "topUpErrors": 0,
+      "reconciliationClean": true,
+      "machine": {"os": "Windows 11", "cpus": 16, "java": "25.0.5.1"}
+    }
+  ]
+}
