@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LedgerGuard live</title>
+  <link rel="stylesheet" href="/dashboard/dashboard.css">
+</head>
+<body>
+<div class="viz-root">
+  <header class="top">
+    <div>
+      <h1>LedgerGuard <span class="muted">live</span></h1>
+      <p class="muted small">Counts since the app started. Latency over the last 60 s. Local only (127.0.0.1), no authentication.</p>
+    </div>
+    <div class="risk" aria-live="polite">
+      <span id="risk-pill" class="pill pill-unknown"><span class="pill-icon" aria-hidden="true">?</span><span id="risk-label">Connecting</span></span>
+      <div id="risk-detail" class="muted small"></div>
+    </div>
+  </header>
+
+  <section class="tiles" aria-label="Decisions">
+    <div class="tile"><div class="tile-label">Payments / s <span class="muted">(10 s)</span></div><div class="tile-value" id="t-rate">–</div></div>
+    <div class="tile"><div class="tile-label">Posted</div><div class="tile-value" id="t-posted">–</div></div>
+    <div class="tile"><div class="tile-label">In review</div><div class="tile-value" id="t-review">–</div></div>
+    <div class="tile"><div class="tile-label">Declined, risk</div><div class="tile-value" id="t-declined-risk">–</div></div>
+    <div class="tile"><div class="tile-label">Declined, funds</div><div class="tile-value" id="t-declined-funds">–</div></div>
+    <div class="tile"><div class="tile-label">Decided by fallback</div><div class="tile-value" id="t-fallback">–</div><div class="tile-sub muted small" id="t-fallback-reasons"></div></div>
+    <div class="tile"><div class="tile-label">Risk call p50 / p99</div><div class="tile-value" id="t-risk-lat">–</div></div>
+    <div class="tile"><div class="tile-label">Payment p50 / p99</div><div class="tile-value" id="t-pay-lat">–</div></div>
+  </section>
+
+  <main class="grid">
+    <section class="card">
+      <h2>Live payments <span class="muted small" id="left-out"></span></h2>
+      <div class="table-wrap">
+        <table class="stream">
+          <thead><tr><th>Time</th><th>#</th><th>From → to</th><th class="num">Amount</th><th>Outcome</th><th>Decided by</th><th class="num">Score</th><th>Reasons</th><th class="num">ms</th></tr></thead>
+          <tbody id="stream"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Review queue <span class="muted small" id="queue-count"></span></h2>
+      <label class="analyst">Analyst <input id="analyst" maxlength="100" placeholder="your name" autocomplete="name"></label>
+      <p id="suspense" class="small"></p>
+      <p id="review-message" class="small" role="status"></p>
+      <div class="table-wrap short">
+        <table class="queue">
+          <thead><tr><th>#</th><th>From → to</th><th class="num">Amount</th><th>Why</th><th></th></tr></thead>
+          <tbody id="queue"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <section class="card">
+    <h2>Latency, last 2 minutes</h2>
+    <p class="muted small">p99 solid, p50 dashed, per second. The risk call is the HTTP call to the risk service; the payment is the whole POST /payments inside the app.</p>
+    <div class="legend" aria-hidden="true">
+      <span><i class="swatch s1"></i>Risk call</span>
+      <span><i class="swatch s2"></i>Whole payment</span>
+      <span><i class="dash"></i>p50</span>
+    </div>
+    <div id="chart" class="chart"></div>
+    <details>
+      <summary>Show as table</summary>
+      <table class="latency-table"><thead><tr><th>Second</th><th class="num">Payments</th><th class="num">Risk p50</th><th class="num">Risk p99</th><th class="num">Payment p50</th><th class="num">Payment p99</th></tr></thead><tbody id="latency-table"></tbody></table>
+    </details>
+  </section>
+</div>
+<script src="/dashboard/dashboard.js"></script>
+</body>
+</html>

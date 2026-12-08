@@ -66,11 +66,13 @@ LedgerGuard sends five raw facts about a payment. The service computes the sixth
 | Feature | Meaning | How LedgerGuard computes it at payment time (M4) | From PaySim |
 |---|---|---|---|
 | `amount_paise` | The payment's amount, 1 to 10¹² | `amountPaise` of the payment request | `amount` × 100 |
-| `from_balance_paise` | Source balance before the payment | Read from the source account's row, locked with `SELECT … FOR UPDATE` inside the payment's transaction, before the funds check (D5, D6) | `oldbalanceOrg` × 100 |
-| `to_balance_paise` | Destination balance before the payment | The same locked read, for the destination account | `oldbalanceDest` × 100 |
+| `from_balance_paise` | Source balance before the payment | Read from the source account's row before the payment's transaction, without a lock, so the HTTP call holds no lock. Inside the transaction the account is locked and its balance must still equal what was scored, or the payment is scored again (see below) | `oldbalanceOrg` × 100 |
+| `to_balance_paise` | Destination balance before the payment | The same read, for the destination account | `oldbalanceDest` × 100 |
 | `amount_to_from_balance` | Amount ÷ source balance; 1.0 means the payment empties the account | Computed by the risk service | derived |
-| `hour_of_day` | Local hour of the payment, 0–23 | The hour of the payment's creation time in Asia/Kolkata | `step` mod 24 |
-| `to_prior_incoming_count` | How many payments the destination received before | `SELECT count(*) FROM payments WHERE to_account_id = ? AND status = 'POSTED'`, in the same transaction | TRANSFERs into `nameDest` in strictly earlier steps |
+| `hour_of_day` | Local hour of the payment, 0–23 | The database clock's hour in Asia/Kolkata (`EXTRACT(HOUR FROM now() AT TIME ZONE 'Asia/Kolkata')`), in the same read; checked again under the lock, so it is the hour of the payment's creation | `step` mod 24 |
+| `to_prior_incoming_count` | How many payments the destination received before | `SELECT count(*) FROM payments WHERE to_account_id = ? AND status = 'POSTED'`, in the same read, using the partial index `payments_posted_to_account_idx` | TRANSFERs into `nameDest` in strictly earlier steps |
+
+**Read before the lock (M4).** LedgerGuard reads these facts in one statement, calls the service with no transaction open, then locks both accounts. If the source balance or the hour changed in between, it scores again; after 3 attempts the fallback rules decide under the lock (fallback reason `CONTENDED`). So the source balance and the hour the model saw are always the ones the payment is made with. The destination balance and the count are not re-checked: a payment into the destination in between can make them slightly stale, which only matters for a destination being paid at that very moment.
 
 In PaySim, rows within one step (one hour) are not in time order. So a transfer in the same step never counts towards `to_prior_incoming_count`: the count can only undercount, never use the future. It counts every earlier TRANSFER, of any amount and either label, including the ones the funds filter removes, because those transfers still happened in the simulation.
 
@@ -282,7 +284,7 @@ Scoring runs on a worker thread, so slow requests don't block the server. The co
 5. **The test set is small.** 534 test frauds and 4,377 genuine payments; [results.md](reports/results.md) gives every proportion with its 95% interval.
 6. **Half of PaySim's fraud is out of scope.** Only TRANSFERs are scored, and only those within the balance.
 7. **No sender history.** Recent payments, time since the last one, account age: LedgerGuard could compute them, but PaySim cannot teach them. Only 783 of 532,839 TRANSFER senders (0.15%) had sent or received anything before.
-8. **Cold start.** In a new LedgerGuard database every account has `to_prior_incoming_count` = 0, so every destination looks never paid until history builds up. M4 must take this into account.
+8. **Cold start.** In a new LedgerGuard database every account has `to_prior_incoming_count` = 0, so every destination looks never paid until history builds up. M4 does not correct for it. A count of 0 pushes scores up: for payments of ₹100 to ₹5,000 from a ₹1 crore balance to an account holding ₹1,000, the committed model reviews 36 of 96 amount and hour combinations with a count of 0, and none with a count of 10. The demo's traffic generator pays a fixed set of receivers, so their history builds as it runs.
 9. **Assumptions about units and time.** 1 PaySim unit is taken as ₹1, and `step` mod 24 as the local hour. Neither is documented by PaySim. The hour feature barely matters (ablation above).
 10. **Scores are not probabilities.** Class weighting inflates them. Use the bands, and only with this model version's thresholds.
 11. **No monitoring or retraining.** Nothing detects drift. A new model needs new thresholds from its own validation data.

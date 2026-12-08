@@ -6,6 +6,7 @@ import com.ledgerguard.ledger.Account;
 import com.ledgerguard.ledger.LedgerService;
 import com.ledgerguard.reconciliation.ReconciliationReport;
 import com.ledgerguard.reconciliation.ReconciliationService;
+import com.ledgerguard.risk.CircuitBreaker;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +16,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
  * Base for every test that needs the application. All subclasses share one Spring context and so one
@@ -23,6 +26,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  *
  * <p>After every test, the ledger and payment invariants are checked twice: by {@link ReconciliationService},
  * and by independent SQL that does not use it ({@link LedgerChecks}).
+ *
+ * <p>The application's risk service is {@link #RISK}, a stub shared by every test. Before each test it is reset to
+ * allow every payment, and the circuit breaker is closed again. The breaker stays open for 1 s here instead of
+ * 10 s, so a test can watch it close; {@code CircuitBreakerTest} checks the production timing with a fake clock.
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -33,6 +40,18 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 public abstract class IntegrationTestBase {
 
     private static final AtomicInteger NAMES = new AtomicInteger();
+
+    /** The risk service the application calls. Started once, for every test class sharing the context. */
+    protected static final StubRiskService RISK = StubRiskService.start();
+
+    @DynamicPropertySource
+    static void riskService(DynamicPropertyRegistry registry) {
+        registry.add("ledgerguard.risk.url", RISK::url);
+        registry.add("ledgerguard.risk.breaker-open-duration", () -> "1s");
+    }
+
+    @Autowired
+    protected CircuitBreaker breaker;
 
     @Autowired
     protected LedgerService ledger;
@@ -52,6 +71,8 @@ public abstract class IntegrationTestBase {
     @BeforeEach
     void createApiClient() {
         api = new ApiClient("http://127.0.0.1:" + port);
+        RISK.reset();
+        breaker.reset();
     }
 
     @AfterEach
@@ -62,6 +83,7 @@ public abstract class IntegrationTestBase {
         assertThat(report.negativeCustomerAccounts()).as("no negative customer balance").isEmpty();
         assertThat(report.totalBalancePaise()).as("all balances sum to zero").isZero();
         assertThat(report.paymentProblems()).as("payments consistent with keys and entries").isEmpty();
+        assertThat(report.suspenseBalancePaise()).as("SUSPENSE = total in REVIEW").isEqualTo(report.reviewTotalPaise());
         assertThat(report.clean()).isTrue();
 
         LedgerChecks.assertConsistent(jdbc);

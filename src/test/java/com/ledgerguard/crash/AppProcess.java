@@ -73,7 +73,10 @@ final class AppProcess implements AutoCloseable {
                 "--spring.datasource.password=" + db.getPassword(),
                 // Lets the test find this process's database sessions in pg_stat_activity.
                 "--spring.datasource.hikari.data-source-properties.ApplicationName=" + applicationName,
-                "--spring.main.banner-mode=off"));
+                "--spring.main.banner-mode=off",
+                // No risk service runs for the crash tests: nothing listens on port 9 of 127.0.0.1, so every
+                // payment is decided by the fallback rules (D7), the way production behaves with the service down.
+                "--ledgerguard.risk.url=http://127.0.0.1:9"));
         if (pauseAt != null) {
             args.add("--ledgerguard.crash.pause-at=" + pauseAt.name());
             args.add("--ledgerguard.crash.marker-file=" + marker);

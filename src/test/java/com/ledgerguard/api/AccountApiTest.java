@@ -187,6 +187,14 @@ class AccountApiTest extends IntegrationTestBase {
                  "details":{"accountId":%d}}""".formatted(fundingId, fundingId));
     }
 
+    @Test
+    void fund_suspenseAccount_422() {
+        long suspenseId = ledger.suspenseAccountId();
+        assertRefused(() -> api.post("/accounts/" + suspenseId + "/fund", "{\"amountPaise\":100}"), 422, """
+                {"code":"ACCOUNT_NOT_CUSTOMER","message":"Account %d is not a customer account.",
+                 "details":{"accountId":%d}}""".formatted(suspenseId, suspenseId));
+    }
+
     @ParameterizedTest(name = "amountPaise {0} -> {1}")
     @CsvSource(delimiter = '|', textBlock = """
             0                    | must be between 1 and 1000000000000

@@ -78,7 +78,8 @@ class PaymentApiTest extends IntegrationTestBase {
         long entry = body.get("journalEntryId").longValue();
         assertThat(r.header("Location")).isEqualTo("/payments/" + id);
         assertThat(List.copyOf(body.propertyNames())).containsExactly("id", "fromAccountId", "toAccountId",
-                "amountPaise", "currency", "status", "declineReason", "journalEntryId", "createdAt", "updatedAt");
+                "amountPaise", "currency", "status", "declineReason", "journalEntryId", "risk", "review", "createdAt",
+                "updatedAt");
         assertThat(body.get("fromAccountId").longValue()).isEqualTo(a);
         assertThat(body.get("toAccountId").longValue()).isEqualTo(b);
         assertThat(body.get("amountPaise").longValue()).isEqualTo(2_550);
@@ -325,6 +326,21 @@ class PaymentApiTest extends IntegrationTestBase {
         assertRefused(k2, () -> api.post("/payments", paymentBody(a, funding, 100), k2), 422, """
                 {"code":"ACCOUNT_NOT_CUSTOMER","message":"Account %d is not a customer account.",
                  "details":{"field":"toAccountId","accountId":%d}}""".formatted(funding, funding));
+    }
+
+    /** Only review holds and their outcomes move money in or out of SUSPENSE, never a payment. */
+    @Test
+    void suspenseAccountOnEitherSide_422() {
+        long suspense = ledger.suspenseAccountId();
+        long a = fundedAccount("a", 1_000);
+        String k1 = newKey();
+        String k2 = newKey();
+        assertRefused(k1, () -> api.post("/payments", paymentBody(suspense, a, 100), k1), 422, """
+                {"code":"ACCOUNT_NOT_CUSTOMER","message":"Account %d is not a customer account.",
+                 "details":{"field":"fromAccountId","accountId":%d}}""".formatted(suspense, suspense));
+        assertRefused(k2, () -> api.post("/payments", paymentBody(a, suspense, 100), k2), 422, """
+                {"code":"ACCOUNT_NOT_CUSTOMER","message":"Account %d is not a customer account.",
+                 "details":{"field":"toAccountId","accountId":%d}}""".formatted(suspense, suspense));
     }
 
     // --- framework-level errors use the same format ----------------------------------------------

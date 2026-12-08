@@ -1,9 +1,11 @@
 package com.ledgerguard.payments;
 
-/** A payment's decision (D6). Stored as text in payments.status. M4 adds REVIEW. */
+/** A payment's state (D6, D8). Stored as text in payments.status. */
 public enum PaymentStatus {
-    /** Money moved: the payment has a journal entry. */
+    /** Money moved to the receiver: the payment has a journal entry. */
     POSTED,
-    /** No money moved; {@link DeclineReason} says why. */
-    DECLINED
+    /** No money moved to the receiver; {@link DeclineReason} says why. */
+    DECLINED,
+    /** The money is held in SUSPENSE until an analyst approves (POSTED) or declines (DECLINED) it. */
+    REVIEW
 }
