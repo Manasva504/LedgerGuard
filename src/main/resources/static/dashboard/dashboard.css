@@ -69,8 +69,8 @@ h2 { font-size: 15px; margin: 0 0 10px; font-weight: 650; }
 .tile-sub { margin-top: 2px; }
 .card { padding: 14px 16px; margin-bottom: 16px; }
 .grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+.grid { margin-bottom: 16px; }
 .grid .card { margin-bottom: 0; }
-.grid + .card { margin-top: 16px; }
 @media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
 
 .table-wrap { max-height: 420px; overflow: auto; }
@@ -93,9 +93,10 @@ tbody tr.fresh { animation: fresh 1.2s ease-out; }
 .fallback { font-weight: 600; }
 
 .analyst { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 6px; }
-.analyst input { flex: 1; max-width: 220px; padding: 4px 8px; border: 1px solid var(--axis); border-radius: 6px;
-  background: var(--surface-1); color: var(--text-primary); font: inherit; }
-#suspense, #review-message { margin: 4px 0; }
+input, select { padding: 3px 8px; border: 1px solid var(--axis); border-radius: 6px;
+  background: var(--surface-1); color: var(--text-primary); font: inherit; font-size: 13px; }
+.analyst select { min-width: 200px; }
+#suspense, #review-message, #analyst-message, #reassign-message, #my-summary { margin: 4px 0; }
 .ok { color: var(--good-text); font-weight: 600; }
 .bad { color: var(--critical-text); font-weight: 600; }
 button { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; cursor: pointer;
@@ -103,6 +104,9 @@ button { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; 
 button:hover { border-color: var(--text-secondary); }
 button.approve { border-color: var(--good-text); color: var(--good-text); }
 button.decline { border-color: var(--critical-text); color: var(--critical-text); margin-left: 4px; }
+button.extend { margin-left: 4px; }
+td.actions { text-align: right; }
+td.empty { text-align: center; padding: 14px 6px; }
 button:disabled { opacity: 0.5; cursor: default; }
 
 .legend { display: flex; gap: 18px; font-size: 12px; color: var(--text-secondary); margin-bottom: 4px; }
@@ -129,3 +133,38 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tooltip .v { font-variant-numeric: tabular-nums; font-weight: 600; }
 details { margin-top: 8px; font-size: 12px; }
 .latency-table { margin-top: 6px; }
+
+/* Review desk (M4b). */
+.inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 8px 0 4px; font-size: 13px; }
+.inline-form label { display: inline-flex; align-items: center; gap: 6px; }
+.inline-form input[type="number"] { width: 70px; }
+.inline-form #reassign-id { width: 90px; }
+.inline-form .check input { margin: 0; }
+
+.analysts { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 8px; }
+.analyst-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.analyst-head { display: flex; align-items: center; gap: 10px; }
+.analyst-name { font-weight: 650; }
+.analyst-head button { margin-left: auto; }
+.duty { font-size: 12px; font-weight: 600; }
+.duty.on { color: var(--good-text); }
+.duty.off { color: var(--text-secondary); }
+
+/* Meter: the fill carries the state (accent, then the warning color at the cap); the unfilled track is a lighter
+   step of the same hue, so the state reads across the whole bar. */
+.meter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; margin: 6px 0 2px; }
+.meter { height: 8px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--series-1) 18%, var(--surface-1)); }
+.meter-fill { height: 100%; border-radius: 999px; background: var(--series-1); }
+.meter.at-cap { background: color-mix(in srgb, var(--warning) 25%, var(--surface-1)); }
+.meter.at-cap .meter-fill { background: var(--warning); }
+.analyst-card.off .meter { background: var(--grid); }
+.meter-figure { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 90px; text-align: right; }
+
+.leases { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; }
+.lease { font-size: 11.5px; font-variant-numeric: tabular-nums; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--border); }
+.countdown, .since { font-variant-numeric: tabular-nums; }
+
+.queue td.reasons { min-width: 180px; }
+.event.e-decided { color: var(--text-secondary); }

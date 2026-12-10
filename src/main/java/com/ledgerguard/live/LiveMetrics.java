@@ -1,5 +1,6 @@
 package com.ledgerguard.live;
 
+import com.ledgerguard.analysts.DeskListener;
 import com.ledgerguard.payments.Payment;
 import com.ledgerguard.payments.PaymentListener;
 import com.ledgerguard.risk.FallbackReason;
@@ -25,7 +26,7 @@ import org.springframework.stereotype.Component;
  * the ledger is the record. Recording is a few atomic operations, so it never slows a payment down.
  */
 @Component
-public class LiveMetrics implements PaymentListener, RiskCallObserver {
+public class LiveMetrics implements PaymentListener, RiskCallObserver, DeskListener {
 
     /** Seconds of latency kept, for the chart. */
     static final int SERIES_SECONDS = 120;
@@ -115,6 +116,12 @@ public class LiveMetrics implements PaymentListener, RiskCallObserver {
         count(payment.status() == com.ledgerguard.payments.PaymentStatus.POSTED ? "REVIEWS_APPROVED" : "REVIEWS_DECLINED");
         reviewsChanged.set(true);
         enqueue(event(payment, -1));
+    }
+
+    /** M4b: an assignment or an analyst changed; the page reloads the queue and the analysts. */
+    @Override
+    public void deskChanged() {
+        reviewsChanged.set(true);
     }
 
     // --- reading ---------------------------------------------------------------------------------------

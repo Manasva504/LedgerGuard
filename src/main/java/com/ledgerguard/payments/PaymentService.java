@@ -93,12 +93,14 @@ public class PaymentService {
     private final JsonMapper json;
     private final PaymentCheckpoints checkpoints;
     private final PaymentListener listener;
+    private final ReviewDesk desk;
     private final int maxAttempts;
 
     public PaymentService(PlatformTransactionManager transactionManager, JdbcClient jdbc, LedgerService ledger,
                           PaymentFacts facts, RiskClient risk, RiskProperties riskProperties,
                           PaymentRepository payments, IdempotencyStore keys, JsonMapper json,
-                          ObjectProvider<PaymentCheckpoints> checkpoints, ObjectProvider<PaymentListener> listener) {
+                          ObjectProvider<PaymentCheckpoints> checkpoints, ObjectProvider<PaymentListener> listener,
+                          ReviewDesk desk) {
         this.tx = new TransactionTemplate(transactionManager);
         this.jdbc = jdbc;
         this.ledger = ledger;
@@ -109,6 +111,7 @@ public class PaymentService {
         this.json = json;
         this.checkpoints = checkpoints.getIfAvailable(() -> PaymentCheckpoints.NONE);
         this.listener = listener.getIfAvailable(() -> PaymentListener.NONE);
+        this.desk = desk;
         this.maxAttempts = Math.max(1, riskProperties.maxScoringAttempts());
     }
 
@@ -152,6 +155,11 @@ public class PaymentService {
             listener.replayed();
         } else {
             checkpoints.reached(COMMITTED);
+            if (attempt.payment().status() == PaymentStatus.REVIEW) {
+                // M4b: a separate, later transaction (the payment above is committed and stays as it is). If it
+                // fails or the app stops here, the case simply waits in the queue for the desk job.
+                desk.caseOpened(attempt.payment().id());
+            }
             listener.created(attempt.payment(), System.nanoTime() - started);
         }
         return result;

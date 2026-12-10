@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-LedgerGuard demo: PostgreSQL in Docker, the Python risk service, the app, the live dashboard and traffic.
+LedgerGuard demo: PostgreSQL in Docker, the Python risk service, the app, the live dashboard, traffic and simulated
+analysts working the review desk.
 
 .DESCRIPTION
 Windows PowerShell 5.1. Run it through demo.cmd in the repository root:
@@ -8,23 +9,33 @@ Windows PowerShell 5.1. Run it through demo.cmd in the repository root:
   demo.cmd                 start everything and open http://localhost:8081/dashboard
   demo.cmd risk-stop       kill the risk service: new payments are decided by the fallback rules
   demo.cmd risk-start      start it again: the breaker's trial call succeeds and the model decides again
-  demo.cmd status          what is running, the risk state and the traffic so far
+  demo.cmd analysts-stop   stop the simulated analysts and put them off duty: cases wait in the shared queue
+  demo.cmd analysts-start  start them again: they go on duty and take the queued cases
+  demo.cmd status          what is running, the risk state, the review desk and the traffic so far
   demo.cmd stop            stop everything (the database container is stopped and keeps its data)
 
 Options for start: -Port 8081 (the app), -RiskPort 8090 (the risk service; if that port is taken by another
-program, the next free port from 8091 to 8099 is used), -Rate 20 (traffic, payments/s), -NoTraffic, -NoBrowser.
+program, the next free port from 8091 to 8099 is used), -Rate 20 (traffic, payments/s), -Analysts
+Asha,Ravi,Neha,Arjun,Priya (the analysts the app creates and the simulator plays; a simulated supervisor, Meera,
+rebalances their cases), -NoTraffic, -NoAnalysts (no simulator: work the cases yourself on the dashboard, "Acting
+as"), -NoBrowser.
+
+The demo runs the desk faster than the defaults so that things happen while you watch: a lease of 60 s (default
+15 min), a deadline of 10 min after the payment (default 2 h) and 1-minute deadline slots (default 5 min).
 
 Process ids and logs are in target\demo\. Needs Docker Desktop, JDK 25 and Python 3.14 (only to create
 risk-service\.venv the first time).
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('start', 'stop', 'risk-stop', 'risk-start', 'status')]
+    [ValidateSet('start', 'stop', 'risk-stop', 'risk-start', 'analysts-stop', 'analysts-start', 'status')]
     [string]$Command = 'start',
     [int]$Port = 8081,
     [int]$RiskPort = 8090,
     [double]$Rate = 20,
+    [string]$Analysts = 'Asha,Ravi,Neha,Arjun,Priya',
     [switch]$NoTraffic,
+    [switch]$NoAnalysts,
     [switch]$NoBrowser
 )
 
@@ -34,6 +45,9 @@ $StateDir = Join-Path $Root 'target\demo'
 $ServiceDir = Join-Path $Root 'risk-service'
 $VenvPython = Join-Path $ServiceDir '.venv\Scripts\python.exe'
 $PortsFile = Join-Path $StateDir 'ports.json'
+$NamesFile = Join-Path $StateDir 'analysts.names'
+# The desk runs faster in the demo than by default, so that leases run out and deadlines come while you watch.
+$DeskArgs = @('--ledgerguard.review.lease=60s', '--ledgerguard.review.sla=10m', '--ledgerguard.review.deadline-slot=1m')
 
 function Write-Step([string]$Message) {
     Write-Host "==> $Message" -ForegroundColor Cyan
@@ -222,7 +236,7 @@ function Start-Risk([int]$ServicePort) {
     Write-Host "    up: model $($health.model.version) (pid $($p.Id))"
 }
 
-function Start-App([int]$AppPort, [int]$ServicePort) {
+function Start-App([int]$AppPort, [int]$ServicePort, [string]$Names) {
     if (Test-Running 'app') {
         Write-Host "    the app is already running (pid $(Get-SavedId 'app'))"
         return
@@ -249,10 +263,11 @@ function Start-App([int]$AppPort, [int]$ServicePort) {
     $env:LEDGERGUARD_RISK_URL = "http://127.0.0.1:$ServicePort"
     $p = Start-Process -FilePath 'java' -WorkingDirectory $Root -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $log -RedirectStandardError (Join-Path $StateDir 'app.err.log') `
-        -ArgumentList @('-jar', (Get-Quoted $jar.FullName))
+        -ArgumentList (@('-jar', (Get-Quoted $jar.FullName), "--ledgerguard.analysts=$Names") + $DeskArgs)
     Set-Content -Path (Join-Path $StateDir 'app.pid') -Value $p.Id -Encoding ASCII
     Wait-Url "http://127.0.0.1:$AppPort/health" 120 'The app' 'app' $log
-    Write-Host "    up (pid $($p.Id)); risk service: http://127.0.0.1:$ServicePort"
+    Write-Host "    up (pid $($p.Id)); risk service: http://127.0.0.1:$ServicePort; analysts: $Names"
+    Write-Host "    review desk: $($DeskArgs -join ' ')"
 }
 
 function Start-Traffic([int]$AppPort) {
@@ -267,6 +282,57 @@ function Start-Traffic([int]$AppPort) {
             '--rate', "$Rate", '--summary-json', (Get-Quoted (Join-Path $StateDir 'traffic-summary.json')))
     Set-Content -Path (Join-Path $StateDir 'traffic.pid') -Value $p.Id -Encoding ASCII
     Write-Host "    running (pid $($p.Id)); follow it with: Get-Content target\demo\traffic.log -Wait"
+}
+
+function Get-AnalystNames {
+    if (Test-Path $NamesFile) {
+        return (Get-Content $NamesFile -TotalCount 1).Trim()
+    }
+    return $Analysts
+}
+
+function Start-Analysts([int]$AppPort, [string]$Names) {
+    if (Test-Running 'analysts') {
+        Write-Host "    the simulated analysts are already running (pid $(Get-SavedId 'analysts'))"
+        return
+    }
+    Write-Step "Starting the simulated analysts ($Names)"
+    $p = Start-Process -FilePath $VenvPython -WorkingDirectory $Root -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $StateDir 'analysts.log') -RedirectStandardError (Join-Path $StateDir 'analysts.err.log') `
+        -ArgumentList @('-u', (Get-Quoted (Join-Path $Root 'demo\analysts.py')), '--base-url', "http://127.0.0.1:$AppPort",
+            '--names', $Names, '--summary-json', (Get-Quoted (Join-Path $StateDir 'analysts-summary.json')))
+    Set-Content -Path (Join-Path $StateDir 'analysts.pid') -Value $p.Id -Encoding ASCII
+    Write-Host "    running (pid $($p.Id)); follow them with: Get-Content target\demo\analysts.log -Wait"
+}
+
+function Stop-Analysts([int]$AppPort, [string]$Names) {
+    # The simulator first: otherwise one coming back from a break would go on duty again.
+    Stop-Saved 'analysts' 'the simulated analysts'
+    if (-not (Test-Url "http://127.0.0.1:$AppPort/health")) {
+        Write-Host '    the app is not running: nobody to put off duty'
+        return
+    }
+    $wanted = $Names.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() }
+    $desk = Invoke-RestMethod "http://127.0.0.1:$AppPort/admin/analysts" -TimeoutSec 10
+    foreach ($a in $desk.analysts) {
+        if ($a.onDuty -and ($wanted -contains $a.name.ToLowerInvariant())) {
+            $r = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$AppPort/admin/analysts/$($a.id)/duty" `
+                -ContentType 'application/json' -Body '{"onDuty":false}' -TimeoutSec 30
+            Write-Host "    $($a.name) is off duty; cases moved: $(@($r.moves).Count)"
+        }
+    }
+}
+
+function Show-Desk([int]$AppPort) {
+    $desk = Invoke-RestMethod "http://127.0.0.1:$AppPort/admin/analysts" -TimeoutSec 10
+    $oldest = 'none waiting'
+    if ($null -ne $desk.queue.oldestQueuedSeconds) { $oldest = "longest wait $($desk.queue.oldestQueuedSeconds) s" }
+    Write-Host "    review desk:   $($desk.queue.count) in the shared queue ($oldest)"
+    foreach ($a in $desk.analysts) {
+        $duty = 'off duty'
+        if ($a.onDuty) { $duty = 'on duty' }
+        Write-Host ("      {0,-12} {1,-9} open {2}/{3}, cleared today {4}" -f $a.name, $duty, $a.openCases, $a.maxOpenCases, $a.clearedToday)
+    }
 }
 
 function Show-Status {
@@ -285,16 +351,22 @@ function Show-Status {
     $appUp = Test-Url "http://127.0.0.1:$($ports.port)/health"
     if ($appUp) { Write-Host "    app:           up, http://localhost:$($ports.port)/dashboard" } else { Write-Host "    app:           down (port $($ports.port))" }
     if (Test-Running 'traffic') { Write-Host "    traffic:       running (pid $(Get-SavedId 'traffic'))" } else { Write-Host '    traffic:       not running' }
+    if (Test-Running 'analysts') { Write-Host "    analysts:      simulated, running (pid $(Get-SavedId 'analysts'))" } else { Write-Host '    analysts:      simulator not running' }
     if ($appUp) {
         $state = Invoke-RestMethod "http://127.0.0.1:$($ports.port)/admin/risk" -TimeoutSec 5
         Write-Host "    deciding by:   $($state.state)"
+        Show-Desk $ports.port
         $report = Invoke-RestMethod "http://127.0.0.1:$($ports.port)/admin/reconciliation" -TimeoutSec 30
         Write-Host "    reconciliation clean: $($report.clean); SUSPENSE $($report.suspenseBalancePaise) paise = $($report.reviewCount) payments in review"
+        $d = $report.reviewDesk
+        Write-Host "    desk check:    $($d.assignedCount) assigned + $($d.queuedCount) queued; problems: $(@($d.problems).Count)"
     }
-    $trafficLog = Join-Path $StateDir 'traffic.log'
-    if (Test-Path $trafficLog) {
-        Write-Host '    traffic, last lines:'
-        Get-Content $trafficLog -Tail 3 | ForEach-Object { Write-Host "      $_" }
+    foreach ($name in @('traffic', 'analysts')) {
+        $log = Join-Path $StateDir "$name.log"
+        if (Test-Path $log) {
+            Write-Host "    $name, last lines:"
+            Get-Content $log -Tail 3 | ForEach-Object { Write-Host "      $_" }
+        }
     }
 }
 
@@ -311,10 +383,14 @@ switch ($Command) {
             $servicePort = (Read-Ports).riskPort
         }
         Save-Ports $Port $servicePort
+        Set-Content -Path $NamesFile -Value $Analysts -Encoding ASCII
         Start-Risk $servicePort
-        Start-App $Port $servicePort
+        Start-App $Port $servicePort $Analysts
         if (-not $NoTraffic) {
             Start-Traffic $Port
+        }
+        if (-not $NoAnalysts) {
+            Start-Analysts $Port $Analysts
         }
         $url = "http://localhost:$Port/dashboard"
         if (-not $NoBrowser) {
@@ -322,10 +398,12 @@ switch ($Command) {
         }
         Write-Host ''
         Write-Host "LedgerGuard is running: $url" -ForegroundColor Green
-        Write-Host '  demo.cmd risk-stop    kill the risk service (decisions switch to the fallback rules)'
-        Write-Host '  demo.cmd risk-start   start it again'
-        Write-Host '  demo.cmd status       what is running'
-        Write-Host '  demo.cmd stop         stop everything'
+        Write-Host '  demo.cmd risk-stop       kill the risk service (decisions switch to the fallback rules)'
+        Write-Host '  demo.cmd risk-start      start it again'
+        Write-Host '  demo.cmd analysts-stop   stop the simulated analysts (they go off duty; work the cases yourself)'
+        Write-Host '  demo.cmd analysts-start  start them again'
+        Write-Host '  demo.cmd status          what is running'
+        Write-Host '  demo.cmd stop            stop everything'
     }
     'risk-stop' {
         Write-Step 'Killing the risk service'
@@ -337,11 +415,20 @@ switch ($Command) {
         Start-Risk $ports.riskPort
         Write-Host '    the breaker lets a trial call through within 10 s; then the model decides again'
     }
+    'analysts-stop' {
+        Write-Step 'Stopping the simulated analysts'
+        Stop-Analysts (Read-Ports).port (Get-AnalystNames)
+        Write-Host '    new cases wait in the shared queue; put an analyst on duty on the dashboard and act as them'
+    }
+    'analysts-start' {
+        Start-Analysts (Read-Ports).port (Get-AnalystNames)
+    }
     'status' {
         Show-Status
     }
     'stop' {
         Write-Step 'Stopping'
+        Stop-Saved 'analysts' 'the simulated analysts'
         Stop-Saved 'traffic' 'the traffic generator'
         Stop-Saved 'app' 'the app'
         Stop-Saved 'risk' 'the risk service'
@@ -358,6 +445,15 @@ switch ($Command) {
             foreach ($kind in $s.kinds.PSObject.Properties) {
                 $outs = ($kind.Value.outcomes.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', '
                 Write-Host ("    {0,-10} {1,6}  {2}" -f $kind.Name, $kind.Value.sent, $outs)
+            }
+        }
+        $deskFile = Join-Path $StateDir 'analysts-summary.json'
+        if (Test-Path $deskFile) {
+            $s = Get-Content $deskFile -Raw | ConvertFrom-Json
+            Write-Step "Simulated analysts, $($s.seconds) s"
+            foreach ($a in $s.analysts.PSObject.Properties) {
+                $counts = ($a.Value.PSObject.Properties | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', '
+                Write-Host ("    {0,-10} {1}" -f $a.Name, $counts)
             }
         }
         Write-Host '    logs: target\demo\'

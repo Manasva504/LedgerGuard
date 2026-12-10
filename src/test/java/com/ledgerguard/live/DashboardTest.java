@@ -47,33 +47,41 @@ class DashboardTest extends IntegrationTestBase {
 
         long id = api.post("/payments", paymentBody(a, b, 1_234), newKey()).id();
 
-        Iterator<String> lines = stream.body().iterator();
         boolean seen = false;
         boolean stats = false;
-        String event = null;
-        while (!(seen && stats) && lines.hasNext()) {
-            String line = lines.next();
-            if (line.startsWith("event:")) {
-                event = line.substring(6).strip();
-            } else if (line.startsWith("data:") && "payments".equals(event)) {
-                for (JsonNode p : com.ledgerguard.ApiClient.parse(line.substring(5)).get("payments")) {
-                    if (p.get("id").longValue() == id) {
-                        assertThat(p.get("status").asString()).isEqualTo("POSTED");
-                        assertThat(p.get("decidedBy").asString()).isEqualTo("MODEL");
-                        assertThat(p.get("amountPaise").longValue()).isEqualTo(1_234);
-                        seen = true;
+        try {
+            Iterator<String> lines = stream.body().iterator();
+            String event = null;
+            while (!(seen && stats) && lines.hasNext()) {
+                String line = lines.next();
+                if (line.startsWith("event:")) {
+                    event = line.substring(6).strip();
+                } else if (line.startsWith("data:") && "payments".equals(event)) {
+                    for (JsonNode p : com.ledgerguard.ApiClient.parse(line.substring(5)).get("payments")) {
+                        if (p.get("id").longValue() == id) {
+                            assertThat(p.get("status").asString()).isEqualTo("POSTED");
+                            assertThat(p.get("decidedBy").asString()).isEqualTo("MODEL");
+                            assertThat(p.get("amountPaise").longValue()).isEqualTo(1_234);
+                            seen = true;
+                        }
                     }
+                } else if (line.startsWith("data:") && "stats".equals(event) && seen) {
+                    // Only a stats event sent after the payment's own event is sure to count it.
+                    JsonNode s = com.ledgerguard.ApiClient.parse(line.substring(5));
+                    assertThat(s.get("counts").get("PAYMENTS").longValue()).isPositive();
+                    assertThat(s.get("risk").get("state").asString()).isIn("MODEL", "FALLBACK", "CIRCUIT_OPEN");
+                    assertThat(s.get("reviewQueue").get("totalPaise").longValue())
+                            .isEqualTo(s.get("reviewQueue").get("suspenseBalancePaise").longValue());
+                    JsonNode deskStats = s.get("desk");
+                    assertThat(deskStats.get("assigned").longValue() + deskStats.get("queued").longValue())
+                            .as("desk: assigned + queued = in review")
+                            .isEqualTo(s.get("reviewQueue").get("count").longValue());
+                    stats = true;
                 }
-            } else if (line.startsWith("data:") && "stats".equals(event)) {
-                JsonNode s = com.ledgerguard.ApiClient.parse(line.substring(5));
-                assertThat(s.get("counts").get("PAYMENTS").longValue()).isPositive();
-                assertThat(s.get("risk").get("state").asString()).isIn("MODEL", "FALLBACK", "CIRCUIT_OPEN");
-                assertThat(s.get("reviewQueue").get("totalPaise").longValue())
-                        .isEqualTo(s.get("reviewQueue").get("suspenseBalancePaise").longValue());
-                stats = true;
             }
+        } finally {
+            stream.body().close();  // an open event stream would hold up the server's graceful shutdown
         }
-        stream.body().close();
         assertThat(seen).as("the payment arrived as an event").isTrue();
         assertThat(stats).as("a stats event arrived").isTrue();
     }

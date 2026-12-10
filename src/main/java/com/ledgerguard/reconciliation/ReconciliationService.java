@@ -109,6 +109,59 @@ public class ReconciliationService {
 
         return ReconciliationReport.of(Instant.now(), accountsChecked, journalEntriesChecked, paymentsChecked,
                 totalBalancePaise, balanceMismatches, unbalancedEntries, negativeCustomerAccounts, paymentProblems,
-                suspenseBalancePaise, reviewCount, reviewTotalPaise);
+                suspenseBalancePaise, reviewCount, reviewTotalPaise, reviewDesk());
+    }
+
+    /**
+     * The analysts' desk (M4b): at most one active assignment per payment, only on payments in REVIEW and held by
+     * analysts on duty, no analyst over their cap, each analyst's cached open_cases equal to their active
+     * assignments; and the counts that show every payment in REVIEW is assigned once or queued.
+     */
+    private ReviewDeskCheck reviewDesk() {
+        List<DeskProblem> problems = jdbc.sql("""
+                        SELECT :multiple AS problem, payment_id, NULL::bigint AS analyst_id
+                          FROM review_assignments WHERE ended_at IS NULL GROUP BY payment_id HAVING COUNT(*) > 1
+                        UNION ALL
+                        SELECT :notInReview, a.payment_id, a.analyst_id
+                          FROM review_assignments a JOIN payments p ON p.id = a.payment_id
+                         WHERE a.ended_at IS NULL AND p.status <> 'REVIEW'
+                        UNION ALL
+                        SELECT :offDuty, a.payment_id, a.analyst_id
+                          FROM review_assignments a JOIN analysts n ON n.id = a.analyst_id
+                         WHERE a.ended_at IS NULL AND NOT n.on_duty
+                        UNION ALL
+                        SELECT :overCap, NULL, n.id FROM analysts n
+                         WHERE (SELECT COUNT(*) FROM review_assignments a
+                                 WHERE a.analyst_id = n.id AND a.ended_at IS NULL) > n.max_open_cases
+                        UNION ALL
+                        SELECT :mismatch, NULL, n.id FROM analysts n
+                         WHERE (SELECT COUNT(*) FROM review_assignments a
+                                 WHERE a.analyst_id = n.id AND a.ended_at IS NULL) <> n.open_cases
+                         ORDER BY 1, 2, 3
+                        """)
+                .param("multiple", DeskProblem.MULTIPLE_ACTIVE_ASSIGNMENTS)
+                .param("notInReview", DeskProblem.ASSIGNED_NOT_IN_REVIEW)
+                .param("offDuty", DeskProblem.ASSIGNED_TO_OFF_DUTY_ANALYST)
+                .param("overCap", DeskProblem.OVER_CAP)
+                .param("mismatch", DeskProblem.OPEN_CASES_MISMATCH)
+                .query((rs, rowNum) -> new DeskProblem(rs.getString("problem"), nullableLong(rs, "payment_id"),
+                        nullableLong(rs, "analyst_id")))
+                .list();
+        long assigned = jdbc.sql("""
+                        SELECT COUNT(*) FROM review_assignments a JOIN payments p ON p.id = a.payment_id
+                         WHERE a.ended_at IS NULL AND p.status = 'REVIEW'
+                        """).query(Long.class).single();
+        long queued = jdbc.sql("""
+                        SELECT COUNT(*) FROM payments p WHERE p.status = 'REVIEW' AND NOT EXISTS
+                               (SELECT 1 FROM review_assignments a WHERE a.payment_id = p.id AND a.ended_at IS NULL)
+                        """).query(Long.class).single();
+        long expired = jdbc.sql("SELECT COUNT(*) FROM review_assignments WHERE ended_at IS NULL AND lease_expires_at <= now()")
+                .query(Long.class).single();
+        return new ReviewDeskCheck(assigned, queued, expired, problems);
+    }
+
+    private static Long nullableLong(java.sql.ResultSet rs, String column) throws java.sql.SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
     }
 }

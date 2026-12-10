@@ -30,6 +30,14 @@
     <div class="tile"><div class="tile-label">Payment p50 / p99</div><div class="tile-value" id="t-pay-lat">–</div></div>
   </section>
 
+  <section class="tiles" aria-label="Review desk">
+    <div class="tile"><div class="tile-label">Analysts on duty</div><div class="tile-value" id="t-on-duty">–</div></div>
+    <div class="tile"><div class="tile-label">Open cases / capacity</div><div class="tile-value" id="t-capacity">–</div></div>
+    <div class="tile"><div class="tile-label">Assigned</div><div class="tile-value" id="t-assigned">–</div></div>
+    <div class="tile"><div class="tile-label">In the shared queue</div><div class="tile-value" id="t-queued">–</div></div>
+    <div class="tile"><div class="tile-label">Longest wait in the queue</div><div class="tile-value" id="t-oldest">–</div></div>
+  </section>
+
   <main class="grid">
     <section class="card">
       <h2>Live payments <span class="muted small" id="left-out"></span></h2>
@@ -42,18 +50,61 @@
     </section>
 
     <section class="card">
-      <h2>Review queue <span class="muted small" id="queue-count"></span></h2>
-      <label class="analyst">Analyst <input id="analyst" maxlength="100" placeholder="your name" autocomplete="name"></label>
-      <p id="suspense" class="small"></p>
+      <h2>Analysts <span class="muted small" id="desk-as-of"></span></h2>
+      <ul id="analysts" class="analysts" aria-label="Analysts, their open cases against their cap"></ul>
+      <form id="add-analyst" class="inline-form">
+        <label>Name <input id="new-name" maxlength="100" required autocomplete="off"></label>
+        <label>Cap <input id="new-cap" type="number" min="1" max="100" value="5"></label>
+        <label class="check"><input id="new-duty" type="checkbox" checked> on duty</label>
+        <button type="submit">Add analyst</button>
+      </form>
+      <p id="analyst-message" class="small" role="status"></p>
+    </section>
+  </main>
+
+  <div class="grid">
+    <section class="card">
+      <h2>My cases</h2>
+      <label class="analyst">Acting as <select id="acting-as"><option value="">choose an analyst</option></select></label>
+      <p id="my-summary" class="muted small"></p>
       <p id="review-message" class="small" role="status"></p>
       <div class="table-wrap short">
-        <table class="queue">
-          <thead><tr><th>#</th><th>From → to</th><th class="num">Amount</th><th>Why</th><th></th></tr></thead>
-          <tbody id="queue"></tbody>
+        <table class="mine">
+          <thead><tr><th>#</th><th>From → to</th><th class="num">Amount</th><th>Why</th><th class="num">Lease left</th><th class="num">Extended</th><th></th></tr></thead>
+          <tbody id="mine"></tbody>
         </table>
       </div>
     </section>
-  </main>
+
+    <section class="card">
+      <h2>Assignment log <span class="muted small">newest first</span></h2>
+      <div class="table-wrap short">
+        <table class="log">
+          <thead><tr><th>Time</th><th>#</th><th>What happened</th></tr></thead>
+          <tbody id="log"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Review queue <span class="muted small" id="queue-count"></span></h2>
+    <p class="muted small">Every payment in REVIEW, most urgent first: deadline (5-minute slots), fallback reviews first, then risk score, amount and age. Cases with no analyst are in the shared queue and go to the next analyst with room.</p>
+    <p id="suspense" class="small"></p>
+    <form id="reassign" class="inline-form">
+      <label>Reassign payment # <input id="reassign-id" type="number" min="1" required></label>
+      <label>to <select id="reassign-to" required><option value="">an analyst on duty</option></select></label>
+      <label>as supervisor <input id="supervisor" maxlength="100" required placeholder="your name" autocomplete="name"></label>
+      <button type="submit">Move</button>
+    </form>
+    <p id="reassign-message" class="small" role="status"></p>
+    <div class="table-wrap">
+      <table class="queue">
+        <thead><tr><th class="num">Queue</th><th>#</th><th>Analyst</th><th>Deadline</th><th class="num">Amount</th><th>Why</th><th class="num">Waiting</th><th>Reassign to</th></tr></thead>
+        <tbody id="queue"></tbody>
+      </table>
+    </div>
+  </section>
 
   <section class="card">
     <h2>Latency, last 2 minutes</h2>

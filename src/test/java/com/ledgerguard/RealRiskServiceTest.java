@@ -52,9 +52,11 @@ import tools.jackson.databind.JsonNode;
  * bin/python elsewhere), or the interpreter named by {@code RISK_SERVICE_PYTHON}. Without one it fails with the
  * setup commands; it never skips. CI creates the environment before running the tests.
  *
- * <p>Its own Spring context, and so its own PostgreSQL: different properties from {@link IntegrationTestBase}.
+ * <p>Its own Spring context, and so its own PostgreSQL: different properties from {@link IntegrationTestBase}. It adds
+ * the analyst {@code real-test} on duty at startup ({@code ledgerguard.analysts}), so the held payment below is
+ * assigned to them: since M4b only the assignee may approve it. The desk job runs, as in production.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "ledgerguard.analysts=real-test")
 @Import(TestcontainersConfiguration.class)
 @Timeout(180)
 class RealRiskServiceTest {

@@ -9,7 +9,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -84,12 +87,18 @@ public class PaymentRepository {
                 .optional();
     }
 
-    /** Payments in REVIEW, oldest first. */
-    public List<Payment> inReview(int limit) {
-        return jdbc.sql("SELECT " + COLUMNS + " FROM payments WHERE status = 'REVIEW' ORDER BY id LIMIT :limit")
-                .param("limit", limit)
+    /** The payments with these IDs, by ID; IDs that do not exist are left out. */
+    public Map<Long, Payment> findAll(Collection<Long> ids) {
+        Map<Long, Payment> found = new HashMap<>();
+        if (ids.isEmpty()) {
+            return found;
+        }
+        jdbc.sql("SELECT " + COLUMNS + " FROM payments WHERE id IN (:ids)")
+                .param("ids", ids)
                 .query(PaymentRepository::map)
-                .list();
+                .list()
+                .forEach(p -> found.put(p.id(), p));
+        return found;
     }
 
     public ReviewTotals reviewTotals() {
