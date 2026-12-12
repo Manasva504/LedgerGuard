@@ -1,5 +1,6 @@
 package com.ledgerguard.live;
 
+import com.ledgerguard.analysts.DeskQueries;
 import com.ledgerguard.ledger.LedgerService;
 import com.ledgerguard.payments.PaymentRepository;
 import com.ledgerguard.risk.RiskClient;
@@ -28,7 +29,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  *       newest last, at most {@value #MAX_PER_PUSH}, and how many were left out;</li>
  *   <li>{@code stats}, every second: {@link LiveMetrics#snapshot}, the risk-service status and the review queue's
  *       totals with SUSPENSE's balance;</li>
- *   <li>{@code reviews}, when the review queue changed, so the page reloads GET /admin/reviews.</li>
+ *   <li>{@code reviews}, when the review queue or the desk changed (a case assigned, moved, extended or decided, an
+ *       analyst added or changing duty), so the page reloads GET /admin/reviews, /admin/analysts and
+ *       /admin/assignments/recent.</li>
  * </ul>
  */
 @Component
@@ -44,6 +47,7 @@ public class LiveEvents implements InitializingBean, DisposableBean {
     private final RiskHealthProbe probe;
     private final PaymentRepository payments;
     private final LedgerService ledger;
+    private final DeskQueries desk;
     private final String riskUrl;
     private final List<SseEmitter> emitters = new CopyOnWriteArrayList<>();
     private ScheduledExecutorService scheduler;
@@ -51,12 +55,13 @@ public class LiveEvents implements InitializingBean, DisposableBean {
     private int ticks;
 
     public LiveEvents(LiveMetrics metrics, RiskClient risk, RiskHealthProbe probe, PaymentRepository payments,
-                      LedgerService ledger, RiskProperties properties) {
+                      LedgerService ledger, RiskProperties properties, DeskQueries desk) {
         this.metrics = metrics;
         this.risk = risk;
         this.probe = probe;
         this.payments = payments;
         this.ledger = ledger;
+        this.desk = desk;
         this.riskUrl = properties.url().toString();
     }
 
@@ -83,6 +88,7 @@ public class LiveEvents implements InitializingBean, DisposableBean {
         queue.put("totalPaise", totals.totalPaise());
         queue.put("suspenseBalancePaise", ledger.getBalance(ledger.suspenseAccountId()));
         stats.put("reviewQueue", queue);
+        stats.put("desk", desk.summary());
         return stats;
     }
 

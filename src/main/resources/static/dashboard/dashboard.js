@@ -1,9 +1,9 @@
-// LedgerGuard live dashboard. Plain JavaScript, no dependencies. Data: GET /admin/stats and /admin/reviews on load,
-// then server-sent events from GET /admin/events: "payments" (batched every 250 ms), "stats" (every second) and
-// "reviews" (the queue changed).
+// LedgerGuard live dashboard. Plain JavaScript, no dependencies. Data: GET /admin/stats on load, then server-sent
+// events from GET /admin/events: "payments" (batched every 250 ms), "stats" (every second) and "reviews" (the review
+// desk changed). The desk (GET /admin/reviews, /admin/analysts, /admin/assignments/recent and the acting analyst's
+// /admin/analysts/{id}/cases) is loaded on start, on every "reviews" event and every 10 s.
 'use strict';
 
-const MAX_ROWS = 50;
 const $ = (id) => document.getElementById(id);
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 });
 const count = new Intl.NumberFormat('en-IN');
@@ -17,10 +17,23 @@ const text = (tag, value, cls) => {
   return el;
 };
 
-// --- analyst name, kept in this browser --------------------------------------------------------------------
-const analyst = $('analyst');
-analyst.value = localStorage.getItem('ledgerguard.analyst') || '';
-analyst.addEventListener('input', () => localStorage.setItem('ledgerguard.analyst', analyst.value.trim()));
+const duration = (seconds) => {
+  if (seconds == null) return '–';
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+};
+const clock = (iso) => time(Date.parse(iso));
+const post = async (url, body) => {
+  const response = await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  let json = {};
+  try { json = await response.json(); } catch (e) { json = { message: `HTTP ${response.status}` }; }
+  return { ok: response.ok, status: response.status, body: json };
+};
+const say = (id, message, ok) => $(id).replaceChildren(text('span', message, ok ? 'ok' : 'bad'));
 
 // --- risk status and tiles -----------------------------------------------------------------------------------
 function renderStats(s) {
@@ -37,9 +50,18 @@ function renderStats(s) {
   $('t-fallback-reasons').textContent = reasons.join(' · ');
   $('t-risk-lat').textContent = `${ms(s.latency.riskP50Ms)} / ${ms(s.latency.riskP99Ms)} ms`;
   $('t-pay-lat').textContent = `${ms(s.latency.paymentP50Ms)} / ${ms(s.latency.paymentP99Ms)} ms`;
+  if (s.desk) renderDeskTiles(s.desk);
   renderRisk(s.risk);
   renderSuspense(s.reviewQueue);
   renderChart(s.series);
+}
+
+function renderDeskTiles(d) {
+  $('t-on-duty').textContent = `${count.format(d.onDuty)} / ${count.format(d.analysts)}`;
+  $('t-capacity').textContent = `${count.format(d.openCases)} / ${count.format(d.capacity)}`;
+  $('t-assigned').textContent = count.format(d.assigned);
+  $('t-queued').textContent = count.format(d.queued);
+  $('t-oldest').textContent = duration(d.oldestQueuedSeconds);
 }
 
 function renderRisk(r) {
@@ -67,9 +89,8 @@ function renderSuspense(q) {
   const el = $('suspense');
   el.replaceChildren();
   const ok = q.suspenseBalancePaise === q.totalPaise;
-  el.append(`SUSPENSE ${rupees(q.suspenseBalancePaise)} ${ok ? '=' : '≠'} queue total ${rupees(q.totalPaise)} `,
+  el.append(`SUSPENSE ${rupees(q.suspenseBalancePaise)} ${ok ? '=' : '≠'} total in review ${rupees(q.totalPaise)} `,
     text('span', ok ? '✓ reconciled' : '✕ mismatch', ok ? 'ok' : 'bad'));
-  $('queue-count').textContent = `${count.format(q.count)} waiting`;
 }
 
 // --- live payments ----------------------------------------------------------------------------------------
@@ -104,49 +125,347 @@ function addPayments(batch) {
   $('left-out').textContent = batch.leftOut > 0 ? `(showing the newest; ${count.format(batch.leftOut)} not shown in the last push)` : '';
 }
 
-// --- review queue -------------------------------------------------------------------------------------------
-async function loadQueue() {
-  const response = await fetch('/admin/reviews');
-  const q = await response.json();
-  renderSuspense(q);
-  const body = $('queue');
+// --- review desk ---------------------------------------------------------------------------------------------
+const MAX_EXTENSIONS = 2;
+const REASONS = {
+  AUTO: 'assigned', TIMEOUT: 'lease expired', OFF_DUTY: 'analyst went off duty', MANUAL: 'reassigned by a supervisor',
+};
+const errorText = (b) => {
+  const fields = b.details && Array.isArray(b.details.fields) ? b.details.fields : [];
+  return fields.length ? `${b.message} ${fields.map((f) => `${f.field} ${f.issue}`).join('; ')}.` : b.message;
+};
+
+// Countdowns and waiting times tick on the server's clock: the asOf of the last load against the browser's.
+let skewMs = 0;
+const serverNow = () => Date.now() + skewMs;
+// A time, with the day too when it is not today (a deadline can be days old).
+const when = (iso) => {
+  const d = new Date(Date.parse(iso));
+  const sameDay = d.toDateString() === new Date(serverNow()).toDateString();
+  return sameDay ? time(d) : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time(d)}`;
+};
+let analysts = [];
+let actingName = localStorage.getItem('ledgerguard.analyst') || '';
+const acting = $('acting-as');
+const supervisor = $('supervisor');
+supervisor.value = localStorage.getItem('ledgerguard.supervisor') || '';
+supervisor.addEventListener('input', () => localStorage.setItem('ledgerguard.supervisor', supervisor.value.trim()));
+acting.addEventListener('change', () => {
+  actingName = acting.value;
+  localStorage.setItem('ledgerguard.analyst', actingName);
+  $('review-message').replaceChildren();
+  loadDesk();
+});
+
+// An element with data-until counts down to that moment, one with data-since counts up from it (epoch ms).
+function tick() {
+  const now = serverNow();
+  for (const el of document.querySelectorAll('[data-until]')) {
+    const left = (Number(el.dataset.until) - now) / 1000;
+    el.textContent = left > 0 ? duration(left) : '✕ expired';
+    el.classList.toggle('bad', left <= 0);
+  }
+  for (const el of document.querySelectorAll('[data-since]')) {
+    el.textContent = duration((now - Number(el.dataset.since)) / 1000);
+  }
+}
+setInterval(tick, 1000);
+
+const countdown = (iso) => {
+  const el = text('span', '', 'countdown');
+  el.dataset.until = Date.parse(iso);
+  return el;
+};
+const since = (epochMs) => {
+  const el = text('span', '', 'since');
+  el.dataset.since = epochMs;
+  return el;
+};
+const cell = (child, cls) => {
+  const td = document.createElement('td');
+  if (cls) td.className = cls;
+  td.append(child);
+  return td;
+};
+const emptyRow = (body, columns, message) => {
+  const td = text('td', message, 'muted empty');
+  td.colSpan = columns;
+  const tr = document.createElement('tr');
+  tr.append(td);
+  body.append(tr);
+};
+function why(p) {
+  const r = p.risk;
+  if (!r) return '';
+  const by = r.decidedBy === 'MODEL' ? `score ${r.score.toPrecision(3)}` : `fallback (${r.fallbackReason})`;
+  const codes = (r.reasonCodes || []).map((c) => c.code).join(', ');
+  return codes ? `${by}; ${codes}` : by;
+}
+// Rebuilds a select only when its options change, so one that is open or focused is not closed by a reload.
+function setOptions(select, options, placeholder) {
+  const key = JSON.stringify([placeholder, options]);
+  if (select.dataset.key === key) return;
+  const keep = select.value;
+  select.replaceChildren(new Option(placeholder, ''), ...options.map(([label, value]) => new Option(label, value)));
+  select.value = options.some(([, value]) => value === keep) ? keep : '';
+  select.dataset.key = key;
+}
+
+// Loads are coalesced: one at a time, and one more if a change arrived meanwhile. A render waits while a pointer
+// is pressed, so a button is never replaced between its mousedown and its click.
+let loading = false;
+let loadAgain = false;
+let pressed = false;
+let pending = null;
+async function loadDesk() {
+  if (loading) { loadAgain = true; return; }
+  loading = true;
+  try {
+    const get = (url) => fetch(url).then((r) => {
+      if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+      return r.json();
+    });
+    const [rv, an, recent] = await Promise.all(
+      [get('/admin/reviews'), get('/admin/analysts'), get('/admin/assignments/recent?limit=30')]);
+    const me = an.analysts.find((a) => a.name === actingName);
+    const mine = me ? await get(`/admin/analysts/${me.id}/cases`) : null;
+    pending = { rv, an, recent, mine };
+    if (!pressed) renderDesk();
+  } catch (e) {
+    $('desk-as-of').textContent = `desk unreachable (${e.message})`;
+  } finally {
+    loading = false;
+    if (loadAgain) { loadAgain = false; loadDesk(); }
+  }
+}
+document.addEventListener('pointerdown', () => { pressed = true; }, true);
+document.addEventListener('pointerup', () => {
+  pressed = false;
+  setTimeout(() => { if (!pressed) renderDesk(); }, 0);
+}, true);
+document.addEventListener('pointercancel', () => { pressed = false; }, true);
+
+function renderDesk() {
+  if (!pending) return;
+  const { rv, an, recent, mine } = pending;
+  pending = null;
+  skewMs = Date.parse(rv.asOf) - Date.now();
+  $('desk-as-of').textContent = `as of ${clock(rv.asOf)}`;
+  renderAnalysts(an, rv.reviews);
+  renderMine(mine);
+  renderQueue(rv);
+  renderLog(recent);
+  tick();
+}
+
+function renderAnalysts(a, reviews) {
+  analysts = a.analysts;
+  setOptions(acting, analysts.map((x) => [x.onDuty ? x.name : `${x.name} (off duty)`, x.name]), 'choose an analyst');
+  if (analysts.some((x) => x.name === actingName)) acting.value = actingName;
+  else actingName = acting.value = '';
+  setOptions($('reassign-to'), analysts.filter((x) => x.onDuty).map((x) => [x.name, x.name]), 'an analyst on duty');
+
+  const list = $('analysts');
+  list.replaceChildren();
+  if (!analysts.length) {
+    list.append(text('li', 'No analysts yet: add one below, or start the app with --ledgerguard.analysts=Asha,Ravi,Neha.',
+      'muted small'));
+  }
+  const asOf = Date.parse(a.asOf);
+  for (const x of analysts) {
+    const li = text('li', '', `analyst-card${x.onDuty ? '' : ' off'}`);
+    const head = text('div', '', 'analyst-head');
+    const toggle = text('button', x.onDuty ? 'Go off duty' : 'Go on duty');
+    toggle.onclick = () => setDuty(x, !x.onDuty, toggle);
+    head.append(text('span', x.name, 'analyst-name'),
+      text('span', x.onDuty ? '✓ On duty' : '⏸ Off duty', `duty ${x.onDuty ? 'on' : 'off'}`), toggle);
+
+    // Meter: open cases against the cap. The fill turns to the warning color at the cap; the figure says so too.
+    const atCap = x.openCases >= x.maxOpenCases;
+    const meter = text('div', '', `meter${atCap ? ' at-cap' : ''}`);
+    meter.setAttribute('role', 'meter');
+    meter.setAttribute('aria-valuemin', '0');
+    meter.setAttribute('aria-valuemax', String(x.maxOpenCases));
+    meter.setAttribute('aria-valuenow', String(x.openCases));
+    meter.setAttribute('aria-label', `${x.name}: ${x.openCases} open cases of ${x.maxOpenCases}`);
+    const fill = text('div', '', 'meter-fill');
+    fill.style.width = `${(100 * x.openCases) / x.maxOpenCases}%`;
+    meter.append(fill);
+    const row = text('div', '', 'meter-row');
+    row.append(meter, text('span', `${x.openCases} / ${x.maxOpenCases}${atCap ? ' ⚠ at cap' : ''}`, 'meter-figure'));
+
+    const facts = text('div', '', 'muted small');
+    facts.append(`cleared today ${count.format(x.clearedToday)}`);
+    if (x.oldestOpenCaseAgeSeconds != null) {
+      facts.append(' · oldest open case in review for ', since(asOf - x.oldestOpenCaseAgeSeconds * 1000));
+    }
+    li.append(head, row, facts);
+
+    const theirs = reviews.filter((r) => r.assignment && r.assignment.analystId === x.id);
+    if (theirs.length) {
+      const leases = text('div', '', 'leases');
+      for (const r of theirs) {
+        const chip = text('span', `#${r.id} `, 'lease');
+        chip.title = `Lease on payment ${r.id} ends at ${clock(r.assignment.leaseExpiresAt)}`
+          + (r.assignment.extensions ? `, extended ${r.assignment.extensions}×` : '');
+        chip.append(countdown(r.assignment.leaseExpiresAt));
+        leases.append(chip);
+      }
+      if (theirs.length < x.openCases) leases.append(text('span', `+${x.openCases - theirs.length} more`, 'muted small'));
+      li.append(leases);
+    }
+    list.append(li);
+  }
+}
+
+function renderMine(c) {
+  const body = $('mine');
   body.replaceChildren();
-  for (const p of q.reviews) {
-    const tr = document.createElement('tr');
-    const why = (p.risk.reasonCodes || []).map((r) => r.code).join(', ');
-    const by = p.risk.decidedBy === 'MODEL' ? `score ${p.risk.score.toPrecision(3)}` : `fallback (${p.risk.fallbackReason})`;
-    const actions = document.createElement('td');
+  if (!c) {
+    $('my-summary').textContent = 'Choose who you are acting as to see their cases.';
+    return;
+  }
+  const x = c.analyst;
+  $('my-summary').textContent = `${x.name}: ${x.onDuty ? 'on duty' : 'off duty'}, ${x.openCases} of ${x.maxOpenCases} `
+    + `open, ${count.format(x.clearedToday)} cleared today. Cases arrive by themselves; decide each before its lease `
+    + `runs out, or extend the lease (at most ${MAX_EXTENSIONS} times).`;
+  if (!c.cases.length) emptyRow(body, 7, x.onDuty ? 'No open cases.' : 'Off duty: no cases.');
+  for (const p of c.cases) {
+    const a = p.assignment;
     const approve = text('button', 'Approve', 'approve');
     const decline = text('button', 'Decline', 'decline');
-    approve.onclick = () => decide(p.id, 'approve', [approve, decline]);
-    decline.onclick = () => decide(p.id, 'decline', [approve, decline]);
-    actions.append(approve, decline);
+    const extend = text('button', 'Extend', 'extend');
+    const all = [approve, decline, extend];
+    approve.onclick = () => decide(p.id, 'approve', all);
+    decline.onclick = () => decide(p.id, 'decline', all);
+    extend.onclick = () => extendLease(p.id, all);
+    extend.disabled = a.extensions >= MAX_EXTENSIONS;
+    extend.title = extend.disabled ? `Already extended ${MAX_EXTENSIONS} times` : 'Add one more lease period';
+    const actions = document.createElement('td');
+    actions.className = 'actions';
+    actions.append(approve, decline, extend);
+    const tr = document.createElement('tr');
     tr.append(text('td', p.id, 'num'), text('td', `${p.fromAccountId} → ${p.toAccountId}`),
-      text('td', rupees(p.amountPaise), 'num'), text('td', `${by}; ${why}`, 'reasons'), actions);
+      text('td', rupees(p.amountPaise), 'num'), text('td', why(p), 'reasons'), cell(countdown(a.leaseExpiresAt), 'num'),
+      text('td', `${a.extensions} / ${MAX_EXTENSIONS}`, 'num'), actions);
+    body.append(tr);
+  }
+}
+
+function renderQueue(rv) {
+  const shown = rv.reviews.length < rv.count ? ` · showing the ${rv.reviews.length} most urgent` : '';
+  $('queue-count').textContent = `${count.format(rv.count)} in review · ${count.format(rv.assignedCount)} with an `
+    + `analyst · ${count.format(rv.queuedCount)} in the shared queue${shown}`;
+  renderSuspense(rv);
+  const body = $('queue');
+  body.replaceChildren();
+  if (!rv.reviews.length) emptyRow(body, 8, 'Nothing in review.');
+  for (const p of rv.reviews) {
+    const a = p.assignment;
+    const who = document.createElement('td');
+    if (a) who.append(`${a.analyst} · `, countdown(a.leaseExpiresAt));
+    else who.append(text('span', 'shared queue', 'muted'));
+    const deadline = document.createElement('td');
+    deadline.append(when(p.deadline));
+    if (p.overdue) deadline.append(' ', text('span', '✕ overdue', 'bad'));
+    const pick = text('button', 'Reassign…');
+    pick.onclick = () => {
+      $('reassign-id').value = p.id;
+      $('reassign-to').focus();
+    };
+    const tr = document.createElement('tr');
+    tr.append(text('td', p.queuePosition == null ? '–' : p.queuePosition, 'num'), text('td', p.id, 'num'), who,
+      deadline, text('td', rupees(p.amountPaise), 'num'), text('td', why(p), 'reasons'),
+      cell(since(Date.parse(p.createdAt)), 'num'), cell(pick));
+    body.append(tr);
+  }
+}
+
+function renderLog(recent) {
+  const body = $('log');
+  body.replaceChildren();
+  if (!recent.events.length) emptyRow(body, 3, 'No assignments yet.');
+  for (const e of recent.events) {
+    let what;
+    if (e.kind === 'DECIDED') what = `decided by ${e.from}`;
+    else if (e.kind === 'QUEUED') what = `${e.from} → shared queue (${REASONS[e.reason] || e.reason})`;
+    else what = `${e.from || 'shared queue'} → ${e.to}${e.reason === 'AUTO' ? '' : ` (${REASONS[e.reason] || e.reason})`}`;
+    const tr = document.createElement('tr');
+    tr.append(text('td', clock(e.at)), text('td', e.paymentId, 'num'), text('td', what, `event e-${e.kind.toLowerCase()}`));
     body.append(tr);
   }
 }
 
 async function decide(id, action, buttons) {
-  const message = $('review-message');
-  const name = analyst.value.trim();
-  if (!name) {
-    message.replaceChildren(text('span', 'Enter your name as analyst first.', 'bad'));
-    analyst.focus();
+  if (!actingName) {
+    say('review-message', 'Choose who you are acting as first.', false);
+    acting.focus();
     return;
   }
   buttons.forEach((b) => { b.disabled = true; });
-  const response = await fetch(`/admin/reviews/${id}/${action}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ analyst: name }),
-  });
-  const body = await response.json();
-  if (response.ok) {
-    message.replaceChildren(text('span', `#${id} ${body.status === 'POSTED' ? 'approved' : 'declined'} by ${name}.`, 'ok'));
-  } else {
-    message.replaceChildren(text('span', `#${id}: ${body.message}`, 'bad'));
-  }
-  loadQueue();
+  const r = await post(`/admin/reviews/${id}/${action}`, { analyst: actingName });
+  if (r.ok) say('review-message', `#${id} ${r.body.status === 'POSTED' ? 'approved' : 'declined'} by ${actingName}.`, true);
+  else say('review-message', `#${id}: ${errorText(r.body)}`, false);
+  loadDesk();
 }
+
+async function extendLease(id, buttons) {
+  buttons.forEach((b) => { b.disabled = true; });
+  const r = await post(`/admin/reviews/${id}/extend`, { analyst: actingName });
+  if (r.ok) {
+    say('review-message', `#${id}: lease extended to ${clock(r.body.leaseExpiresAt)} `
+      + `(extension ${r.body.extensions} of ${MAX_EXTENSIONS}).`, true);
+  } else {
+    say('review-message', `#${id}: ${errorText(r.body)}`, false);
+  }
+  loadDesk();
+}
+
+async function setDuty(x, onDuty, button) {
+  button.disabled = true;
+  const r = await post(`/admin/analysts/${x.id}/duty`, { onDuty });
+  if (r.ok) {
+    const moves = r.body.moves;
+    const n = `${moves.length} case${moves.length === 1 ? '' : 's'}`;
+    let message = `${x.name} is ${onDuty ? 'on' : 'off'} duty.`;
+    if (moves.length && onDuty) message += ` Picked up ${n} from the shared queue: ${moves.map((m) => `#${m.paymentId}`).join(', ')}.`;
+    if (moves.length && !onDuty) message += ` ${n} moved: ${moves.map((m) => `#${m.paymentId} → ${m.to || 'shared queue'}`).join(', ')}.`;
+    say('analyst-message', message, true);
+  } else {
+    say('analyst-message', `${x.name}: ${errorText(r.body)}`, false);
+  }
+  loadDesk();
+}
+
+$('add-analyst').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const r = await post('/admin/analysts', {
+    name: $('new-name').value.trim(), maxOpenCases: Number($('new-cap').value), onDuty: $('new-duty').checked,
+  });
+  if (r.ok) {
+    const x = r.body.analyst;
+    const picked = r.body.moves.length ? `; picked up ${r.body.moves.length} from the shared queue` : '';
+    say('analyst-message', `Added ${x.name}, cap ${x.maxOpenCases}, ${x.onDuty ? 'on' : 'off'} duty${picked}.`, true);
+    $('new-name').value = '';
+  } else {
+    say('analyst-message', errorText(r.body), false);
+  }
+  loadDesk();
+});
+
+$('reassign').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = $('reassign-id').value;
+  const to = $('reassign-to').value;
+  const by = supervisor.value.trim();
+  const r = await post(`/admin/reviews/${id}/reassign`, { to, supervisor: by });
+  if (r.ok) {
+    say('reassign-message', `#${id} moved from ${r.body.from || 'the shared queue'} to ${r.body.assignment.analyst} by ${by}.`, true);
+  } else {
+    say('reassign-message', `#${id}: ${errorText(r.body)}`, false);
+  }
+  loadDesk();
+});
 
 // --- latency chart: one axis (ms), two series, p99 solid and p50 dashed -------------------------------------
 const chart = $('chart');
@@ -265,11 +584,12 @@ new ResizeObserver(() => { if (lastSeries.length) renderChart(lastSeries); }).ob
 
 // --- wiring -----------------------------------------------------------------------------------------------
 fetch('/admin/stats').then((r) => r.json()).then(renderStats);
-loadQueue();
+loadDesk();
+setInterval(loadDesk, 10000);
 const events = new EventSource('/admin/events');
 events.addEventListener('payments', (e) => addPayments(JSON.parse(e.data)));
 events.addEventListener('stats', (e) => renderStats(JSON.parse(e.data)));
-events.addEventListener('reviews', () => loadQueue());
+events.addEventListener('reviews', () => loadDesk());
 events.onerror = () => {
   $('risk-label').textContent = 'App unreachable';
   $('risk-pill').className = 'pill pill-unknown';

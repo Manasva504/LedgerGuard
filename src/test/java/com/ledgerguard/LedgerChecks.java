@@ -91,6 +91,45 @@ public final class LedgerChecks {
         assertThat(reviewEntriesNotMatching).as("reviewed payments whose hold/release/return entries do not match")
                 .isZero();
         assertThat(suspenseBalance).as("SUSPENSE balance = total of payments in REVIEW").isEqualByComparingTo(inReview);
+        assertDeskConsistent(jdbc);
+    }
+
+    /**
+     * The analysts' desk (M4b): every payment in REVIEW has exactly one active assignment or none (queued); no active
+     * assignment on a payment that is not in REVIEW or held by an analyst off duty; no analyst over their cap; each
+     * analyst's open_cases equal to their active assignments.
+     */
+    public static void assertDeskConsistent(JdbcClient jdbc) {
+        long twoOwners = count(jdbc, """
+                SELECT payment_id FROM review_assignments WHERE ended_at IS NULL GROUP BY payment_id HAVING COUNT(*) > 1
+                """);
+        long activeNotInReview = count(jdbc, """
+                SELECT a.id FROM review_assignments a JOIN payments p ON p.id = a.payment_id
+                 WHERE a.ended_at IS NULL AND p.status <> 'REVIEW'
+                """);
+        long activeOffDuty = count(jdbc, """
+                SELECT a.id FROM review_assignments a JOIN analysts n ON n.id = a.analyst_id
+                 WHERE a.ended_at IS NULL AND NOT n.on_duty
+                """);
+        long overCap = count(jdbc, """
+                SELECT n.id FROM analysts n JOIN review_assignments a ON a.analyst_id = n.id AND a.ended_at IS NULL
+                 GROUP BY n.id, n.max_open_cases HAVING COUNT(*) > n.max_open_cases
+                """);
+        long counterWrong = count(jdbc, """
+                SELECT n.id FROM analysts n
+                 WHERE n.open_cases <> (SELECT COUNT(*) FROM review_assignments a
+                                         WHERE a.analyst_id = n.id AND a.ended_at IS NULL)
+                """);
+        long reviewNeitherOrBoth = count(jdbc, """
+                SELECT p.id FROM payments p WHERE p.status = 'REVIEW'
+                   AND (SELECT COUNT(*) FROM review_assignments a WHERE a.payment_id = p.id AND a.ended_at IS NULL) > 1
+                """);
+        assertThat(twoOwners).as("payments with two or more active assignments").isZero();
+        assertThat(reviewNeitherOrBoth).as("payments in REVIEW neither assigned once nor queued").isZero();
+        assertThat(activeNotInReview).as("active assignments on payments not in REVIEW").isZero();
+        assertThat(activeOffDuty).as("active assignments held by analysts off duty").isZero();
+        assertThat(overCap).as("analysts over their cap").isZero();
+        assertThat(counterWrong).as("analysts whose open_cases differs from their active assignments").isZero();
     }
 
     private static long count(JdbcClient jdbc, String select) {

@@ -15,6 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,11 +25,21 @@ import tools.jackson.databind.JsonNode;
 /**
  * Analysts deciding payments in REVIEW (D8): exact balances and entries, SUSPENSE back where it was, exactly one
  * decision when two analysts act at once, and idempotent replays after the decision.
+ *
+ * <p>Since M4b only the assignee may decide. Each test starts with an empty desk and Asha the only analyst on duty,
+ * so every held payment goes to her; Ravi exists but is off duty, so his decisions are refused (403 NOT_ASSIGNEE).
  */
 class ReviewTest extends RiskTestSupport {
 
     private static final String ASHA = "{\"analyst\":\"Asha\"}";
     private static final String RAVI = "{\"analyst\":\"Ravi\"}";
+
+    @BeforeEach
+    void ashaOnDuty() {
+        clearDesk();
+        desk.setDuty(ensureAnalyst("Asha", 5), true);
+        ensureAnalyst("Ravi", 5);
+    }
 
     /** A payment of 30,000 paise from a fresh account holding 50,000 to a fresh account, held for review. */
     private record Held(long paymentId, long from, long to, long holdEntryId, String body, String key) {
@@ -41,6 +52,9 @@ class ReviewTest extends RiskTestSupport {
         String key = newKey();
         Response r = api.post("/payments", paymentBody(a, b, 30_000), key);
         assertThat(r.json().get("status").asString()).isEqualTo("REVIEW");
+        assertThat(jdbc.sql("SELECT n.name FROM review_assignments a JOIN analysts n ON n.id = a.analyst_id"
+                        + " WHERE a.payment_id = :id AND a.ended_at IS NULL").param("id", r.id()).query(String.class).list())
+                .as("assigned to Asha, the only analyst on duty").containsExactly("Asha");
         return new Held(r.id(), a, b, r.json().get("review").get("holdEntryId").longValue(), r.body(), key);
     }
 
@@ -133,10 +147,17 @@ class ReviewTest extends RiskTestSupport {
         assertThat(api.get("/payments/" + h.paymentId()).json().get("status").asString()).isEqualTo("REVIEW");
     }
 
-    @ParameterizedTest(name = "{0} and {1} at the same moment, 20 times")
-    @CsvSource({"approve, approve", "approve, decline", "decline, decline"})
+    /**
+     * Asha (the assignee) and a second analyst act at the same moment: exactly one decision. Against Ravi, Asha always
+     * wins; Ravi gets 403 NOT_ASSIGNEE if he is first, or 409 PAYMENT_NOT_IN_REVIEW once Asha's decision has committed.
+     * Against herself, whichever request locks first wins and the other waits, then gets 409.
+     */
+    @ParameterizedTest(name = "Asha {0}s and {2} {1}s at the same moment, 20 times")
+    @CsvSource({"approve, approve, Ravi", "approve, decline, Ravi", "decline, decline, Ravi", "approve, decline, Asha",
+            "decline, decline, Asha"})
     @Timeout(120)
-    void twoAnalystsAtOnce_exactlyOneDecision(String first, String second) throws Exception {
+    void twoAnalystsAtOnce_exactlyOneDecision(String first, String second, String secondAnalyst) throws Exception {
+        String secondBody = "{\"analyst\":\"" + secondAnalyst + "\"}";
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             for (int round = 0; round < 20; round++) {
@@ -144,7 +165,7 @@ class ReviewTest extends RiskTestSupport {
                 long suspenseBefore = suspense();
                 CountDownLatch start = new CountDownLatch(1);
                 List<Future<Response>> futures = new ArrayList<>();
-                for (String[] action : new String[][] {{first, ASHA}, {second, RAVI}}) {
+                for (String[] action : new String[][] {{first, ASHA}, {second, secondBody}}) {
                     futures.add(pool.submit(() -> {
                         start.await();
                         return api.post("/admin/reviews/" + h.paymentId() + "/" + action[0], action[1]);
@@ -158,7 +179,14 @@ class ReviewTest extends RiskTestSupport {
 
                 List<Response> won = responses.stream().filter(r -> r.status() == 200).toList();
                 assertThat(won).as("round %d: %s", round, responses).hasSize(1);
-                assertThat(responses.stream().filter(r -> r.status() == 409)).hasSize(1);
+                if (secondAnalyst.equals("Asha")) {
+                    assertThat(responses.stream().filter(r -> r.status() == 409)).as("round %d", round).hasSize(1);
+                } else {
+                    assertThat(responses.get(0).status()).as("Asha, the assignee: %s", responses.get(0).body())
+                            .isEqualTo(200);
+                    assertThat(responses.get(1).status()).as("%s: %s", secondAnalyst, responses.get(1).body())
+                            .isIn(403, 409);
+                }
                 JsonNode p = api.get("/payments/" + h.paymentId()).json();
                 assertThat(p.toString()).isEqualTo(won.get(0).json().toString());
                 long decisions = jdbc.sql("SELECT COUNT(*) FROM journal_entries WHERE kind IN ('REVIEW_RELEASE',"

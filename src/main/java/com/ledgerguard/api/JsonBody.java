@@ -121,6 +121,42 @@ public final class JsonBody {
         return value;
     }
 
+    /** True or false (not a string, not a number), or null if invalid. */
+    public Boolean requiredBoolean(String field) {
+        JsonNode node = root.get(field);
+        if (node == null || node.isNull()) {
+            problem(field, "is required");
+            return null;
+        }
+        return booleanValue(field, node);
+    }
+
+    /** Like {@link #requiredBoolean}, but an absent or null field gives {@code defaultValue}. */
+    public Boolean optionalBoolean(String field, boolean defaultValue) {
+        JsonNode node = root.get(field);
+        if (node == null || node.isNull()) {
+            return defaultValue;
+        }
+        return booleanValue(field, node);
+    }
+
+    /** Like {@link #requiredLong}, but an absent or null field gives {@code defaultValue}. */
+    public Long optionalLong(String field, long min, long max, String rangeIssue, long defaultValue) {
+        JsonNode node = root.get(field);
+        if (node == null || node.isNull()) {
+            return defaultValue;
+        }
+        return requiredLong(field, min, max, rangeIssue);
+    }
+
+    private Boolean booleanValue(String field, JsonNode node) {
+        if (!node.isBoolean()) {
+            problem(field, "must be true or false");
+            return null;
+        }
+        return node.booleanValue();
+    }
+
     public void problem(String field, String issue) {
         problems.add(new FieldProblem(field, issue));
     }
