@@ -38,7 +38,8 @@ import org.springframework.test.context.DynamicPropertySource;
  * <p>The analysts' desk (M4b): before each test every analyst is put off duty through the desk, so their cases go
  * back to the queue and payments in REVIEW stay unassigned, as before M4b, unless a test puts someone on duty. The
  * desk job is off ({@code job-interval=0}); tests run it with {@link DeskJob#runOnce}. The desk's clock is
- * {@link #deskClock}, which tests move forward to expire leases.
+ * {@link #deskClock}: real time, except in classes annotated {@link MovesDeskClock}, which move it forward to expire
+ * leases and so share a context and database of their own.
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,

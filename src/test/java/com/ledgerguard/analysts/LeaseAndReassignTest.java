@@ -4,6 +4,7 @@ import static com.ledgerguard.ApiClient.assertJson;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ledgerguard.ApiClient.Response;
+import com.ledgerguard.MovesDeskClock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -12,8 +13,10 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Taking cases back: an expired lease (TIMEOUT, with the test's desk clock moved forward), an analyst going off duty
- * (OFF_DUTY), a supervisor (MANUAL); and the assignee extending a lease, at most twice.
+ * (OFF_DUTY), a supervisor (MANUAL); and the assignee extending a lease, at most twice. It moves the desk clock, so
+ * it runs in a context of its own ({@link MovesDeskClock}).
  */
+@MovesDeskClock
 class LeaseAndReassignTest extends DeskTestSupport {
 
     private static final Duration LEASE = Duration.ofMinutes(15);

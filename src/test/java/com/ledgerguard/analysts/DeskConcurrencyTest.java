@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ledgerguard.ApiClient.Response;
 import com.ledgerguard.LedgerChecks;
+import com.ledgerguard.MovesDeskClock;
 import com.ledgerguard.StubRiskService;
 import java.util.ArrayList;
 import java.util.List;
@@ -31,8 +32,10 @@ import org.junit.jupiter.api.Timeout;
 /**
  * The desk under concurrency: a case never has two active owners, caps hold, nothing deadlocks. Deadlocks are
  * counted twice: as errors the application raised (PostgreSQL aborts one transaction of a deadlock with SQLSTATE
- * 40P01, which the API answers with 500) and in pg_stat_database.deadlocks.
+ * 40P01, which the API answers with 500) and in pg_stat_database.deadlocks. The stress runs move the desk clock past
+ * every lease, so it runs in a context of its own ({@link MovesDeskClock}).
  */
+@MovesDeskClock
 class DeskConcurrencyTest extends DeskTestSupport {
 
     private long deadlocks() {
