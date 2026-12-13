@@ -13,7 +13,7 @@
 
     <groupId>com.ledgerguard</groupId>
     <artifactId>ledgerguard</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <name>LedgerGuard</name>
     <description>Payments ledger with an AI risk engine</description>
 
@@ -115,6 +115,10 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar} -Xshare:off</argLine>
+                    <!-- ApplicationStartupTest checks that GET /info reports this version. -->
+                    <systemPropertyVariables>
+                        <ledgerguard.expected-version>${project.version}</ledgerguard.expected-version>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
         </plugins>

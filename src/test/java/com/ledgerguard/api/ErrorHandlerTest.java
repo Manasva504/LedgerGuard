@@ -3,6 +3,7 @@ package com.ledgerguard.api;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import jakarta.servlet.RequestDispatcher;
+import java.lang.reflect.Method;
 import java.sql.SQLException;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,8 @@ import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
+import org.springframework.web.method.annotation.ExceptionHandlerMethodResolver;
 
 /**
  * Error cases that cannot be produced through the running application on demand: an unexpected exception,
@@ -52,6 +55,20 @@ class ErrorHandlerTest {
             assertThat(r.getBody()).isEqualTo(new ApiError(ErrorCode.DATABASE_UNAVAILABLE,
                     "The database is unavailable. Try again later.", Map.of()));
         }
+    }
+
+    @Test
+    void clientGone_isRoutedToItsOwnHandler_notToTheCatchAll() {
+        // Spring MVC picks the handler the same way: a disconnected client must not reach other(), which logs an
+        // ERROR and builds a 500 body.
+        ExceptionHandlerMethodResolver resolver = new ExceptionHandlerMethodResolver(GlobalExceptionHandler.class);
+        Method chosen = resolver.resolveMethod(
+                new AsyncRequestNotUsableException("Servlet container error notification for disconnected client"));
+
+        assertThat(chosen).isNotNull();
+        assertThat(chosen.getName()).isEqualTo("clientGone");
+        assertThat(chosen.getReturnType()).isEqualTo(void.class);
+        assertThat(resolver.resolveMethod(new IllegalStateException("boom")).getName()).isEqualTo("other");
     }
 
     @Test

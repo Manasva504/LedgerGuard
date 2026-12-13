@@ -248,6 +248,11 @@ function Start-App([int]$AppPort, [int]$ServicePort, [string]$Names) {
     Write-Step 'Building the app (mvnw package, tests skipped: run .\mvnw.cmd test for them)'
     Push-Location $Root
     try {
+        # Remove jars from earlier builds first: after a version change, an old ledgerguard-<version>.jar would
+        # stay in target\ and could be the one started below. (Their timestamps are fixed by the reproducible
+        # build, so "the newest jar" cannot tell them apart.)
+        Get-ChildItem (Join-Path $Root 'target') -Filter 'ledgerguard-*.jar*' -ErrorAction SilentlyContinue |
+            Remove-Item -Force
         & (Join-Path $Root 'mvnw.cmd') -q -B -ntp -DskipTests package
         if ($LASTEXITCODE -ne 0) { throw 'mvnw package failed' }
     } finally {

@@ -40,7 +40,7 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install -r requirements.txt
 
-      # Same first step as the README. It also fails the build if docker-compose.yml is broken.
+      # Same first step as running the app by hand (docs/DEMO.md). It also fails the build if docker-compose.yml is broken.
       - name: Start the development database
         run: docker compose up -d --wait
 

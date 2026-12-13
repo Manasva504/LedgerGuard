@@ -19,6 +19,7 @@ import org.springframework.web.ErrorResponse;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /**
@@ -72,6 +73,16 @@ public class GlobalExceptionHandler {
         log.warn("database unavailable: {}", e.toString());
         return respond(new ApiError(ErrorCode.DATABASE_UNAVAILABLE, "The database is unavailable. Try again later.",
                 null), null);
+    }
+
+    /**
+     * The client went away, for example a dashboard tab closed with its event stream (/admin/events) open. That is
+     * normal, not an error: there is nobody to answer, so write nothing (an error body could not be written on an
+     * event stream anyway) and log it at DEBUG only.
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void clientGone(AsyncRequestNotUsableException e) {
+        log.debug("client disconnected: {}", e.toString());
     }
 
     @ExceptionHandler(Exception.class)
