@@ -21,17 +21,17 @@ For every decision: **what** was decided, **why**, the **alternatives not taken*
 
 ```mermaid
 flowchart LR
-  traffic["Traffic generator<br/>demo/traffic.py"] -->|POST /payments| app
-  analysts["Analysts and a supervisor<br/>demo/analysts.py or the dashboard"] -->|approve, decline, extend, reassign| app
-  browser["Dashboard in a browser<br/>/dashboard"] -->|desk API, server-sent events back| app
-  subgraph app["LedgerGuard app: Java 25, Spring Boot"]
+  subgraph lg["LedgerGuard app: Java 25, Spring Boot"]
     payments["Payments and idempotency"] --> riskclient["Risk client<br/>150 ms deadline, circuit breaker,<br/>fallback-v1 rules"]
     payments --> ledger["Double-entry ledger<br/>FUNDING, SUSPENSE"]
     payments --> desk["Analyst desk<br/>routing, leases, desk job"]
     recon["Reconciliation"]
   end
+  traffic["Traffic generator<br/>demo/traffic.py"] -->|POST /payments| payments
+  analysts["Analysts and a supervisor<br/>demo/analysts.py or the dashboard"] -->|approve, decline, extend, reassign| desk
+  browser["Dashboard in a browser<br/>/dashboard"] -->|desk API, server-sent events back| lg
   riskclient -->|POST /score| risk["Risk service: Python, FastAPI<br/>XGBoost trained on PaySim"]
-  app -->|JDBC| db[("PostgreSQL 18<br/>ledger, payments, desk")]
+  lg -->|JDBC| db[("PostgreSQL 18<br/>ledger, payments, desk")]
 ```
 
 One app, one database, one risk service. The app listens on port 8080 by default and on 8081 in the demo. The risk service listens on 8090; the demo uses the next free port from 8091 to 8099 when 8090 is taken.

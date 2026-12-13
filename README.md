@@ -17,17 +17,17 @@ A payments backend that never loses or double-applies money, scores every paymen
 
 ```mermaid
 flowchart LR
-  traffic["Traffic generator<br/>demo/traffic.py"] -->|POST /payments| app
-  analysts["Analysts and a supervisor<br/>demo/analysts.py or the dashboard"] -->|approve, decline, extend, reassign| app
-  browser["Dashboard in a browser<br/>/dashboard"] -->|desk API, server-sent events back| app
-  subgraph app["LedgerGuard app: Java 25, Spring Boot, port 8081 in the demo"]
+  subgraph lg["LedgerGuard app: Java 25, Spring Boot, port 8081 in the demo"]
     payments["Payments and idempotency"] --> riskclient["Risk client<br/>150 ms deadline, circuit breaker,<br/>fallback-v1 rules"]
     payments --> ledger["Double-entry ledger<br/>FUNDING, SUSPENSE"]
     payments --> desk["Analyst desk<br/>routing, leases, desk job"]
     recon["Reconciliation"]
   end
+  traffic["Traffic generator<br/>demo/traffic.py"] -->|POST /payments| payments
+  analysts["Analysts and a supervisor<br/>demo/analysts.py or the dashboard"] -->|approve, decline, extend, reassign| desk
+  browser["Dashboard in a browser<br/>/dashboard"] -->|desk API, server-sent events back| lg
   riskclient -->|POST /score| risk["Risk service: Python, FastAPI<br/>XGBoost trained on PaySim<br/>port 8090, or 8091 to 8099 if taken"]
-  app -->|JDBC| db[("PostgreSQL 18<br/>ledger, payments, desk")]
+  lg -->|JDBC| db[("PostgreSQL 18<br/>ledger, payments, desk")]
 ```
 
 ## How a payment flows
