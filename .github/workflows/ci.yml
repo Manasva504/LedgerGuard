@@ -47,6 +47,16 @@ jobs:
       - name: Run tests
         run: ./mvnw --batch-mode --no-transfer-progress test
 
+      # On a failure, keep the Surefire reports (each failing test's message, stack trace and output), which the
+      # job log buries above a thousand lines of output. Download them from the run's summary page.
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          retention-days: 14
+
   risk-service:
     runs-on: ubuntu-latest
     timeout-minutes: 10

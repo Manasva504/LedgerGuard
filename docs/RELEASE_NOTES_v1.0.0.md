@@ -38,6 +38,7 @@ Measured for this release on 2026-12-13, on one Windows 11 laptop:
 - The version: `GET /info` returns `{"app":{"name":"LedgerGuard","version":"1.0.0"}}`, filled in from `pom.xml` at build time, and the dashboard's footer shows it.
 - Fix: a dashboard tab closing its live event stream was logged as `ERROR unexpected error` with a stack trace, and the error handler then failed to write a JSON body onto the stream. A disconnected client is now handled on its own, logged at DEBUG only, with a test that closes the stream and checks the log.
 - Fix: the demo deletes jars from earlier builds before building, so after a version change it can no longer start a stale `ledgerguard-<old version>.jar`.
+- Tests and CI: the desk stress test now gives scoring a deadline a busy CI runner cannot miss, and says how each payment was decided when one is missing; the CI `test` job uploads its test reports when it fails ([TESTING.md](https://github.com/Manasva504/LedgerGuard/blob/v1.0.0/docs/TESTING.md#the-ci-scoring-deadline)).
 - The benchmark rerun on v1.0.0 ([`bench/results.json`](https://github.com/Manasva504/LedgerGuard/blob/v1.0.0/bench/results.json)).
 
 ## How to run it

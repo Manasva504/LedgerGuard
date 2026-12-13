@@ -28,14 +28,23 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.springframework.test.context.TestPropertySource;
+import tools.jackson.databind.JsonNode;
 
 /**
  * The desk under concurrency: a case never has two active owners, caps hold, nothing deadlocks. Deadlocks are
  * counted twice: as errors the application raised (PostgreSQL aborts one transaction of a deadlock with SQLSTATE
  * 40P01, which the API answers with 500) and in pg_stat_database.deadlocks. The stress runs move the desk clock past
  * every lease, so it runs in a context of its own ({@link MovesDeskClock}).
+ *
+ * <p>Every payment here must enter REVIEW, so its score must arrive. With the default 150 ms deadline, a loaded CI
+ * runner (32 threads posting payments, six analysts, the chaos thread, PostgreSQL) can miss it: that payment is
+ * decided by the fallback rules instead, ALLOW for these small amounts, and never reaches the desk. Correct
+ * behaviour (D7), but not what this class tests, so its context gives scoring a deadline it cannot miss. The
+ * deadline and the fallback have tests of their own.
  */
 @MovesDeskClock
+@TestPropertySource(properties = "ledgerguard.risk.timeout=10s")
 class DeskConcurrencyTest extends DeskTestSupport {
 
     private long deadlocks() {
@@ -212,7 +221,7 @@ class DeskConcurrencyTest extends DeskTestSupport {
                     go.await();
                     while (counter.getAndIncrement() < payments) {
                         Response r = api.post("/payments", paymentBody(from, receiver, 1_000 + counter.get()), newKey());
-                        count(statuses, "create " + r.status());
+                        count(statuses, "create " + outcome(r));
                         if (r.status() == 201 && "REVIEW".equals(r.json().get("status").asString())) {
                             created.add(r.id());
                         }
@@ -338,11 +347,13 @@ class DeskConcurrencyTest extends DeskTestSupport {
         }
         assertThat(errors).as("exceptions in the test's own threads").isEmpty();
         assertThat(violations).as("invariant violations seen while running").isEmpty();
+        // The outcomes first: they say why a payment is missing, where a list of payment ids would not.
+        assertThat(statuses.keySet()).as("no 500 and no 503 anywhere; statuses %s", statuses)
+                .noneMatch(s -> s.contains(" 500") || s.contains(" 503"));
+        assertThat(statuses.keySet()).as("every payment created with 201 and held for REVIEW by the model; statuses %s",
+                statuses).noneMatch(s -> s.startsWith("create ") && !s.equals("create 201 REVIEW"));
         assertThat(created).as("payments that entered REVIEW").hasSize(payments);
         assertThat(decidedBy.keySet()).as("decided, each exactly once").containsExactlyInAnyOrderElementsOf(created);
-        assertThat(statuses.keySet()).as("no 500 and no 503 anywhere")
-                .noneMatch(s -> s.contains(" 500") || s.contains(" 503"));
-        assertThat(statuses.keySet()).as("every payment created with 201").noneMatch(s -> s.startsWith("create ") && !s.equals("create 201"));
         assertThat(desk.routingFailures() - routingFailuresBefore).as("routing failures after a commit").isZero();
         for (long p : created) {
             List<String> decided = jdbc.sql("SELECT n.name FROM review_assignments a JOIN analysts n"
@@ -362,6 +373,16 @@ class DeskConcurrencyTest extends DeskTestSupport {
         synchronized (statuses) {
             statuses.computeIfAbsent(key, k -> new AtomicInteger()).incrementAndGet();
         }
+    }
+
+    /** "201 REVIEW" for a payment the model held; a fallback adds its reason ("201 POSTED fallback TIMEOUT"). */
+    private static String outcome(Response r) {
+        if (r.status() != 201) {
+            return r.status() + code(r);
+        }
+        JsonNode risk = r.json().get("risk");
+        String outcome = r.status() + " " + r.json().get("status").asString();
+        return risk.get("fallbackReason").isNull() ? outcome : outcome + " fallback " + risk.get("fallbackReason").asString();
     }
 
     private static String code(Response r) {

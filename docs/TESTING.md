@@ -15,6 +15,7 @@ The design they check is in [DESIGN.md](DESIGN.md).
 - [The real risk service](#the-real-risk-service)
 - [Deliberate breaks](#deliberate-breaks)
 - [The CI clock leak](#the-ci-clock-leak)
+- [The CI scoring deadline](#the-ci-scoring-deadline)
 
 ## Running the tests
 
@@ -33,7 +34,9 @@ Docker must be running for the Java tests. They start their own PostgreSQL conta
 
 On macOS or Linux, use `./mvnw` and `.venv/bin/python`.
 
-A full Java run takes 3 to 4 minutes on the development laptop; the final run on 2026-12-13 took 3 min 9 s (293 tests, 0 failures). Most of it is the crash tests (71 s), the desk stress runs (31 s) and the database timeout tests (24 s). The first run also downloads Maven, the dependencies and the PostgreSQL image.
+When the CI `test` job fails, it uploads `target/surefire-reports` as the `surefire-reports` artifact (kept 14 days): each failing test's message, stack trace and output, which the job log buries under a thousand lines.
+
+A full Java run takes 3 to 4 minutes on the development laptop; the final run on 2026-12-13 took 3 min 50 s (293 tests, 0 failures). Most of it is the crash tests (88 s), the desk stress runs (38 s) and the database timeout tests (26 s). The first run also downloads Maven, the dependencies and the PostgreSQL image.
 
 Java tests run one at a time, because some assertions count rows across the whole database. `RealRiskServiceTest` never skips: without the risk service's environment it fails, with the setup commands in its message. Set it up with `python -m venv risk-service\.venv` and `risk-service\.venv\Scripts\python.exe -m pip install -r risk-service\requirements.txt`; the demo creates it too.
 
@@ -196,3 +199,11 @@ M4b's first CI run failed 1 of 288 tests (`AssigneeDecisionTest`, line 92): a ca
 The desk's clock in tests is real time plus an offset that only grows, and it was a bean of the Spring context that most test classes share, along with their database. `LeaseAndReassignTest` moves it about 2 h 0 min 7 s ahead, past the 2 h SLA. A case's deadline counts from `payments.created_at`, stamped in real time, so every case created later in that shared context was overdue at once. Locally on Windows the classes ran in alphabetical order, so `AssigneeDecisionTest` ran before the clock moved; on Linux they ran in another order.
 
 The fix (commit 483342d) changed no production code. `@MovesDeskClock` gives the classes that move the clock (`LeaseAndReassignTest`, `DeskConcurrencyTest`) a Spring context of their own, with their own database and clock. In the shared context the clock is real time, and moving it throws an error that names the annotation; `SharedDeskClockTest` checks both. The suite was then run locally in 4 class orders, and CI passed.
+
+## The CI scoring deadline
+
+The first CI run of v1.0.0 (commit 152adde) failed 1 of 293 tests. It passed locally. The job log showed only the end of the assertion message, a list of about a thousand payment ids, and the run kept no test reports, so the failing test was not named. The likeliest one is `DeskConcurrencyTest`'s stress round, which expects all 300 of its payments to enter `REVIEW` and, when they do not, prints the ids of those that did.
+
+Every payment in that round needs its score, and scoring has a 150 ms deadline. On the CI runner, 32 threads posting payments, six analysts, the chaos thread and PostgreSQL share a few cores, so a score could arrive late. The payment was then decided by the fallback rules (D7), `ALLOW` for these small amounts: 201 and `POSTED`, never in review, and after 5 such misses the breaker opened and sent more to the fallback. Correct behaviour, and not what this test is about. With the deadline set to 1 ms locally the round fails the same way.
+
+The fix changed no production code. `DeskConcurrencyTest` now runs with a 10 s scoring deadline (the deadline and the fallback have tests of their own), and it records how each payment was decided, so the same failure now says so. With the deadline forced to 1 ms it reads `create 201 POSTED fallback CIRCUIT_OPEN=288, create 201 POSTED fallback TIMEOUT=12` instead of a list of ids. The CI job now uploads the test reports when it fails.
