@@ -50,6 +50,7 @@ h2 { font-size: 15px; margin: 0 0 10px; font-weight: 650; }
 .small { font-size: 12px; }
 .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
 .top p { margin: 4px 0 0; }
+.foot { margin: 16px 0 0; text-align: right; }
 .risk { text-align: right; }
 .risk .small { margin-top: 6px; max-width: 520px; }
 

@@ -125,7 +125,7 @@ p50 2.4 ms and p99 5.9 ms over HTTP, one request at a time. About 1 ms of that i
 
 ## How LedgerGuard calls it
 
-Since M4, `POST /payments` calls `POST /score` for every payment the sender can afford, before any lock is taken and before money moves (D6). The Java side is in `src/main/java/com/ledgerguard/risk/`; the full description is in the [main README](../README.md#risk-scoring-and-fallback).
+Since M4, `POST /payments` calls `POST /score` for every payment the sender can afford, before any lock is taken and before money moves (D6). The Java side is in `src/main/java/com/ledgerguard/risk/`; the full description, with the fallback rules and the circuit breaker, is in [DESIGN.md](../docs/DESIGN.md#d11-score-before-locking-then-check-under-the-lock) (D7, D11 to D13).
 
 - **One deadline of 150 ms** covers the whole call, connecting included. A call that fails with a connection error (for example on a kept-alive connection the service has closed) is retried once, if at least half the deadline is left.
 - **Strict reading.** The answer must be exactly `score`, `band`, `reasonCodes` and `modelVersion`: a score from 0 to 1, a known band, at most 3 known reason codes, a version `xgb-` plus 12 hex digits, at most 8 KiB. Anything else is a failure.

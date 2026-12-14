@@ -14,6 +14,9 @@ import java.util.Iterator;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import tools.jackson.databind.JsonNode;
 
@@ -28,7 +31,7 @@ class DashboardTest extends IntegrationTestBase {
         Response page = api.get("/dashboard");
         assertThat(page.status()).isEqualTo(200);
         assertThat(page.header("Content-Type")).startsWith("text/html");
-        assertThat(page.body()).contains("LedgerGuard").contains("dashboard.js");
+        assertThat(page.body()).contains("LedgerGuard").contains("dashboard.js").contains("id=\"app-version\"");
         assertThat(api.get("/dashboard/dashboard.js").status()).isEqualTo(200);
         assertThat(api.get("/dashboard/dashboard.css").status()).isEqualTo(200);
     }
@@ -84,6 +87,41 @@ class DashboardTest extends IntegrationTestBase {
         }
         assertThat(seen).as("the payment arrived as an event").isTrue();
         assertThat(stats).as("a stats event arrived").isTrue();
+    }
+
+    /**
+     * A browser tab closing the event stream is normal, not an error: the next write to it fails, and that must not be
+     * logged as "unexpected error" with a stack trace, nor make the error handler try to write JSON onto the stream.
+     */
+    @Test
+    @Timeout(30)
+    @ExtendWith(OutputCaptureExtension.class)
+    void clientClosingTheEventStream_isNotLoggedAsAnError(CapturedOutput output) throws Exception {
+        HttpClient http = HttpClient.newHttpClient();
+        HttpRequest subscribe = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/admin/events"))
+                .header("Accept", "text/event-stream").build();
+        HttpResponse<Stream<String>> stream = http.send(subscribe, HttpResponse.BodyHandlers.ofLines());
+        assertThat(stream.statusCode()).isEqualTo(200);
+        Iterator<String> lines = stream.body().iterator();
+        while (!lines.next().startsWith("data:")) {
+            // read up to the first event, so the stream is really open
+        }
+        stream.body().close();   // the client goes away; the connection is closed under the server
+        http.close();
+
+        // stats are sent every second: the writes after the close fail, and the server notices the client is gone.
+        long id = 0;
+        for (int i = 0; i < 6; i++) {
+            Thread.sleep(1_000);
+            long a = fundedAccount("a" + i, 10_000);
+            id = api.post("/payments", paymentBody(a, newAccount("b" + i).id(), 100), newKey()).id();
+        }
+        assertThat(id).isPositive();
+
+        assertThat(output.getAll())
+                .doesNotContain("unexpected error")
+                .doesNotContain("AsyncRequestNotUsableException")
+                .doesNotContain("Failure in @ExceptionHandler");
     }
 
     @Test

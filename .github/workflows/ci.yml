@@ -40,12 +40,22 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install -r requirements.txt
 
-      # Same first step as the README. It also fails the build if docker-compose.yml is broken.
+      # Same first step as running the app by hand (docs/DEMO.md). It also fails the build if docker-compose.yml is broken.
       - name: Start the development database
         run: docker compose up -d --wait
 
       - name: Run tests
         run: ./mvnw --batch-mode --no-transfer-progress test
+
+      # On a failure, keep the Surefire reports (each failing test's message, stack trace and output), which the
+      # job log buries above a thousand lines of output. Download them from the run's summary page.
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          retention-days: 14
 
   risk-service:
     runs-on: ubuntu-latest

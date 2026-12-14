@@ -584,6 +584,8 @@ new ResizeObserver(() => { if (lastSeries.length) renderChart(lastSeries); }).ob
 
 // --- wiring -----------------------------------------------------------------------------------------------
 fetch('/admin/stats').then((r) => r.json()).then(renderStats);
+fetch('/info').then((r) => r.json()).then((info) => { $('app-version').textContent = 'v' + info.app.version; })
+  .catch(() => {});
 loadDesk();
 setInterval(loadDesk, 10000);
 const events = new EventSource('/admin/events');
