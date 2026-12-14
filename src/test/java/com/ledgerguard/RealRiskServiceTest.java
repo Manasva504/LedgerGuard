@@ -24,8 +24,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -213,31 +215,33 @@ class RealRiskServiceTest {
      * Payments flow from several threads; the service is killed mid-run and later started again. Every payment
      * still gets a 201 and balanced money; decisions switch to the fallback, the breaker opens, and once the
      * service is back the breaker's trial call closes it and the model decides again.
+     *
+     * <p>Every payment has the same facts, the ALLOW facts checked at every hour: a new sender and receiver each
+     * time. With one receiver for the whole run, its balance and history grew with each payment, and the senders
+     * were funded far above ALLOW_FROM. Those facts were never checked: the model holds the first such payment for
+     * REVIEW between 00:00 and 08:59 in Asia/Kolkata, the database clock's time zone, so the test failed whenever
+     * it ran then (a CI run at 00:08 did), and a long restart could carry the receiver into REVIEW at other hours.
      */
     @Test
     void serviceKilledMidRun_fallbackDecides_noFailedPayments_breakerOpens_thenModelAgainAfterRestart()
             throws Exception {
+        assertSameBandAtEveryHour("ALLOW", ALLOW_AMOUNT, ALLOW_FROM, ALLOW_TO);
         int workers = 4;
-        long funded = 1_000_000_000L;
-        long amount = ALLOW_AMOUNT;
-        long receiver = account("live-to", ALLOW_TO);
-        long[] senders = new long[workers];
-        for (int i = 0; i < workers; i++) {
-            senders[i] = account("live-from", funded);
-        }
 
         AtomicBoolean stop = new AtomicBoolean();
         AtomicLong model = new AtomicLong();
         AtomicLong fallback = new AtomicLong();
         AtomicLong failures = new AtomicLong();
         ConcurrentMap<String, AtomicLong> outcomes = new ConcurrentHashMap<>();
-        long[] posted = new long[workers];
+        Queue<long[]> postedPairs = new ConcurrentLinkedQueue<>();   // {sender, receiver} of each POSTED payment
+        Queue<String> notPosted = new ConcurrentLinkedQueue<>();     // each other decision, with its score and hour
         List<Thread> threads = new ArrayList<>();
         for (int i = 0; i < workers; i++) {
-            int w = i;
             threads.add(Thread.ofVirtual().start(() -> {
                 while (!stop.get()) {
-                    Response r = api.post("/payments", paymentBody(senders[w], receiver, amount), newKey());
+                    long sender = account("live-from", ALLOW_FROM);
+                    long receiver = account("live-to", ALLOW_TO);
+                    Response r = api.post("/payments", paymentBody(sender, receiver, ALLOW_AMOUNT), newKey());
                     if (r.status() != 201) {
                         failures.incrementAndGet();
                         outcomes.computeIfAbsent("HTTP " + r.status() + " " + r.body(), k -> new AtomicLong())
@@ -252,7 +256,10 @@ class RealRiskServiceTest {
                             + (risk.get("fallbackReason").isNull() ? "" : " " + risk.get("fallbackReason").asString());
                     outcomes.computeIfAbsent(key, k -> new AtomicLong()).incrementAndGet();
                     if (body.get("status").asString().equals("POSTED")) {
-                        posted[w]++;
+                        postedPairs.add(new long[] {sender, receiver});
+                    } else {
+                        notPosted.add(String.format("payment %d: %s (score %s, band %s) at %02d:00 Asia/Kolkata",
+                                r.id(), key, risk.get("score"), risk.get("band").asString(), createdHour(r.id())));
                     }
                     try {
                         Thread.sleep(5);
@@ -289,17 +296,20 @@ class RealRiskServiceTest {
                 + "; model decisions after the kill (calls already in flight): " + modelWhileDown);
 
         assertThat(failures.get()).as("failed payments: %s", summary).isZero();
-        assertThat(summary.keySet()).as("every payment POSTED, by the model or by a fallback reason")
+        assertThat(notPosted).as("payments not POSTED (outcomes %s). Each had the ALLOW facts checked at every hour"
+                + " above, so a model decision here means the model answered differently in the run", summary).isEmpty();
+        assertThat(summary.keySet()).as("every payment POSTED, by the model or by a fallback reason: %s", summary)
                 .allMatch(k -> k.equals("POSTED MODEL") || k.matches("POSTED FALLBACK (TIMEOUT|UNAVAILABLE|CIRCUIT_OPEN)"));
-        assertThat(summary).containsKey("POSTED FALLBACK CIRCUIT_OPEN");
+        assertThat(summary).as("outcomes").containsKey("POSTED FALLBACK CIRCUIT_OPEN");
         assertThat(modelWhileDown).as("model decisions after the kill: only calls already answered").isLessThanOrEqualTo(workers);
-        assertThat(breaker.snapshot().state()).isEqualTo(CircuitBreaker.State.CLOSED);
-        long totalPosted = 0;
-        for (int i = 0; i < workers; i++) {
-            assertThat(ledger.getBalance(senders[i])).isEqualTo(funded - posted[i] * amount);
-            totalPosted += posted[i];
+        assertThat(breaker.snapshot().state()).as("breaker after the model decided again").isEqualTo(CircuitBreaker.State.CLOSED);
+        long postedTotal = summary.entrySet().stream().filter(e -> e.getKey().startsWith("POSTED "))
+                .mapToLong(Map.Entry::getValue).sum();
+        assertThat(postedPairs).as("POSTED payments").hasSize((int) postedTotal);
+        for (long[] pair : postedPairs) {
+            assertThat(ledger.getBalance(pair[0])).as("sender %d: debited once", pair[0]).isEqualTo(ALLOW_FROM - ALLOW_AMOUNT);
+            assertThat(ledger.getBalance(pair[1])).as("receiver %d: credited once", pair[1]).isEqualTo(ALLOW_TO + ALLOW_AMOUNT);
         }
-        assertThat(ledger.getBalance(receiver)).isEqualTo(ALLOW_TO + totalPosted * amount);
     }
 
     private static void await(String what, Duration timeout, BooleanSupplier condition) throws InterruptedException {

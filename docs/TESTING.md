@@ -16,6 +16,7 @@ The design they check is in [DESIGN.md](DESIGN.md).
 - [Deliberate breaks](#deliberate-breaks)
 - [The CI clock leak](#the-ci-clock-leak)
 - [The CI scoring deadline](#the-ci-scoring-deadline)
+- [The real model after midnight](#the-real-model-after-midnight)
 
 ## Running the tests
 
@@ -36,7 +37,7 @@ On macOS or Linux, use `./mvnw` and `.venv/bin/python`.
 
 When the CI `test` job fails, it uploads `target/surefire-reports` as the `surefire-reports` artifact (kept 14 days): each failing test's message, stack trace and output, which the job log buries under a thousand lines.
 
-A full Java run takes 3 to 4 minutes on the development laptop; the final run on 2026-12-13 took 3 min 50 s (293 tests, 0 failures). Most of it is the crash tests (88 s), the desk stress runs (38 s) and the database timeout tests (26 s). The first run also downloads Maven, the dependencies and the PostgreSQL image.
+A full Java run takes 3 to 4 minutes on the development laptop; the final run on 2026-12-15 took 3 min 40 s (293 tests, 0 failures). Most of it is the crash tests (87 s), the desk stress runs (32 s) and the database timeout tests (26 s). The first run also downloads Maven, the dependencies and the PostgreSQL image.
 
 Java tests run one at a time, because some assertions count rows across the whole database. `RealRiskServiceTest` never skips: without the risk service's environment it fails, with the setup commands in its message. Set it up with `python -m venv risk-service\.venv` and `risk-service\.venv\Scripts\python.exe -m pip install -r risk-service\requirements.txt`; the demo creates it too.
 
@@ -137,7 +138,7 @@ The 10 tests: a POSTED payment killed at each of the 5 checkpoints; a DECLINED p
 Every test except one uses a stub risk service. `RealRiskServiceTest` starts the real Python service as a separate process, with the committed model:
 
 1. ALLOW, REVIEW and DECLINE payments, each recorded score equal to what the service answers for the same facts;
-2. the service killed in the middle of a stream of payments: every payment still answered 201, decided by the fallback, and the breaker opens; then the service started again, and the model decides again.
+2. the service killed in the middle of a stream of payments: every payment still answered 201, decided by the fallback, and the breaker opens; then the service started again, and the model decides again. Every payment in this stream has the same facts, a new sender and receiver each time, and those facts are first checked to be `ALLOW` at all 24 hours ([why](#the-real-model-after-midnight)).
 
 ## Deliberate breaks
 
@@ -207,3 +208,11 @@ The first CI run of v1.0.0 (commit 152adde) failed 1 of 293 tests. It passed loc
 Every payment in that round needs its score, and scoring has a 150 ms deadline. On the CI runner, 32 threads posting payments, six analysts, the chaos thread and PostgreSQL share a few cores, so a score could arrive late. The payment was then decided by the fallback rules (D7), `ALLOW` for these small amounts: 201 and `POSTED`, never in review, and after 5 such misses the breaker opened and sent more to the fallback. Correct behaviour, and not what this test is about. With the deadline set to 1 ms locally the round fails the same way.
 
 The fix changed no production code. `DeskConcurrencyTest` now runs with a 10 s scoring deadline (the deadline and the fallback have tests of their own), and it records how each payment was decided, so the same failure now says so. With the deadline forced to 1 ms it reads `create 201 POSTED fallback CIRCUIT_OPEN=288, create 201 POSTED fallback TIMEOUT=12` instead of a list of ids. The CI job now uploads the test reports when it fails.
+
+## The real model after midnight
+
+A later CI run, for the pull request on commit 5f4a759, failed `RealRiskServiceTest`'s kill-and-restart test; the push run on the same commit had passed. The uploaded reports named it: one outcome was `REVIEW MODEL`, where every payment should be `POSTED`.
+
+The cause was the test's facts, not timing. The stream sent every payment from senders funded with ₹1 crore to one receiver whose balance and history grew with each payment, and only the first test's facts had been checked at every hour. Scored against the committed model, the stream's first payment (a receiver with no earlier payment) is `REVIEW` from 00:00 to 08:59 in Asia/Kolkata, the time zone of the database clock the model's hour comes from, and `ALLOW` from 09:00. Held payments do not count as the receiver's history, so the stream stayed `REVIEW` until the fallback posted one. The pull request's run started at 00:08 India time, the push run at 18:49, and every local run had been in the daytime. Run locally at 00:27, the unchanged test failed the same way: `REVIEW MODEL=23`. The receiver's growing history mattered too: after a few hundred payments, as a slow restart would leave it, the same payment is `REVIEW` at 04:00, and after about 1,700 to 1,900 at other hours.
+
+The fix changed no production code. Each payment in the stream now has its own sender and receiver with the facts the first test uses, checked again against the running service at all 24 hours before the stream starts, and every sender and receiver is checked to have moved exactly one payment. A payment that is not `POSTED` is now reported with its score, band and hour, for example `payment 1: REVIEW MODEL (score 0.0010532666929066181, band REVIEW) at 00:00 Asia/Kolkata`.

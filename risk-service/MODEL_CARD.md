@@ -286,9 +286,10 @@ Scoring runs on a worker thread, so slow requests don't block the server. The co
 7. **No sender history.** Recent payments, time since the last one, account age: LedgerGuard could compute them, but PaySim cannot teach them. Only 783 of 532,839 TRANSFER senders (0.15%) had sent or received anything before.
 8. **Cold start.** In a new LedgerGuard database every account has `to_prior_incoming_count` = 0, so every destination looks never paid until history builds up. M4 does not correct for it. A count of 0 pushes scores up: for payments of ₹100 to ₹5,000 from a ₹1 crore balance to an account holding ₹1,000, the committed model reviews 36 of 96 amount and hour combinations with a count of 0, and none with a count of 10. The demo's traffic generator pays a fixed set of receivers, so their history builds as it runs.
 9. **Assumptions about units and time.** 1 PaySim unit is taken as ₹1, and `step` mod 24 as the local hour. Neither is documented by PaySim. The hour feature barely matters (ablation above).
-10. **Scores are not probabilities.** Class weighting inflates them. Use the bands, and only with this model version's thresholds.
-11. **No monitoring or retraining.** Nothing detects drift. A new model needs new thresholds from its own validation data.
-12. **Fairness cannot be assessed.** The model uses no personal attributes. Behaviour features can still weigh on some groups more than others (for example, people closing accounts), and simulated data cannot show it.
+10. **Decisions can depend on the hour of day.** The hour is the database clock's hour in Asia/Kolkata, so near a threshold the same payment gets a different band at a different time: a ₹100 payment from a ₹1 crore balance to an account holding ₹1,000 that has never been paid goes to review from 00:00 to 08:59 and is allowed from 09:00. This was found when a test of the live service failed only when run after midnight ([TESTING.md](../docs/TESTING.md#the-real-model-after-midnight)); tests that use the real model now check their facts at all 24 hours.
+11. **Scores are not probabilities.** Class weighting inflates them. Use the bands, and only with this model version's thresholds.
+12. **No monitoring or retraining.** Nothing detects drift. A new model needs new thresholds from its own validation data.
+13. **Fairness cannot be assessed.** The model uses no personal attributes. Behaviour features can still weigh on some groups more than others (for example, people closing accounts), and simulated data cannot show it.
 
 ## Reproduce
 
